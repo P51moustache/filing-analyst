@@ -6,6 +6,8 @@ import { Feather } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -150,7 +152,10 @@ function AppInner() {
   };
 
   return (
-    <View style={styles.root}>
+    <KeyboardAvoidingView
+      style={styles.root}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <StatusBar style="light" />
 
       {/* Header */}
@@ -185,6 +190,10 @@ function AppInner() {
               ]}
               onPress={pickFile}
               disabled={isUploading}
+              accessibilityRole="button"
+              accessibilityLabel={
+                file ? `Selected ${file.name}. Tap to choose a different file.` : 'Choose a 10-K file'
+              }
             >
               <View style={[styles.dropIconWrap, file && styles.dropIconWrapFilled]}>
                 <Feather
@@ -228,6 +237,9 @@ function AppInner() {
               ]}
               onPress={analyze}
               disabled={!file || isUploading}
+              accessibilityRole="button"
+              accessibilityLabel="Analyze 10-K"
+              accessibilityState={{ disabled: !file || isUploading, busy: isUploading }}
             >
               {isUploading ? (
                 <ActivityIndicator color={colors.accentInk} />
@@ -274,6 +286,8 @@ function AppInner() {
             <Pressable
               style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
               onPress={openReport}
+              accessibilityRole="button"
+              accessibilityLabel="Open Excel report"
             >
               <Feather name="download" size={17} color={colors.accentInk} />
               <Text style={styles.primaryBtnText}>Open Excel Report</Text>
@@ -281,6 +295,8 @@ function AppInner() {
             <Pressable
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
               onPress={reset}
+              accessibilityRole="button"
+              accessibilityLabel="Analyze another 10-K"
             >
               <Feather name="arrow-left" size={16} color={colors.accent} />
               <Text style={styles.secondaryBtnText}>Analyze another 10-K</Text>
@@ -299,6 +315,8 @@ function AppInner() {
             <Pressable
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
               onPress={reset}
+              accessibilityRole="button"
+              accessibilityLabel="Try again"
             >
               <Feather name="rotate-ccw" size={16} color={colors.accent} />
               <Text style={styles.secondaryBtnText}>Try again</Text>
@@ -306,7 +324,7 @@ function AppInner() {
           </View>
         )}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -412,7 +430,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   secondaryBtnText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
-  pressed: { opacity: 0.7 },
+  pressed: { opacity: 0.9, transform: [{ scale: 0.98 }] },
 
   inlineError: { flexDirection: 'row', gap: space.xs, justifyContent: 'center', marginTop: space.sm },
   errorText: { color: colors.danger, fontSize: 14 },

@@ -2,6 +2,7 @@ import { Feather } from '@expo/vector-icons';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import ScoreGauge from './ScoreGauge';
 import { AnalysisResult } from '../types';
 import { colors, radius, ratingColors, space, tabular, type } from '../theme';
 
@@ -14,9 +15,13 @@ function formatPercent(value?: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
+/** Money is stored in millions. Scale to $B above 1,000M, keep a sign for net cash. */
 function formatCurrency(value?: number): string {
   if (value === undefined || value === null) return '—';
-  return `$${value.toFixed(0)}M`;
+  const sign = value < 0 ? '−' : '';
+  const abs = Math.abs(value);
+  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}B`;
+  return `${sign}$${abs.toFixed(0)}M`;
 }
 
 function formatNumber(value: number | undefined, decimals = 1, suffix = ''): string {
@@ -78,15 +83,15 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
       <View style={styles.card}>
         <CardHeader icon="target" title="Trade Score" />
         <View style={styles.scoreHeader}>
-          <View style={styles.totalScore}>
-            <Text style={styles.totalScoreValue}>{score.total_score.toFixed(1)}</Text>
-            <Text style={styles.totalScoreMax}>/100</Text>
-          </View>
-          <View style={[styles.ratingBadge, { borderColor: ratingColor(score.rating) }]}>
-            <View style={[styles.ratingDot, { backgroundColor: ratingColor(score.rating) }]} />
-            <Text style={[styles.ratingText, { color: ratingColor(score.rating) }]}>
-              {score.rating}
-            </Text>
+          <ScoreGauge value={score.total_score} color={ratingColor(score.rating)} />
+          <View style={styles.scoreHeaderRight}>
+            <View style={[styles.ratingBadge, { borderColor: ratingColor(score.rating) }]}>
+              <View style={[styles.ratingDot, { backgroundColor: ratingColor(score.rating) }]} />
+              <Text style={[styles.ratingText, { color: ratingColor(score.rating) }]}>
+                {score.rating}
+              </Text>
+            </View>
+            <Text style={styles.ratingCaption}>Composite of catalyst, quality &amp; risk</Text>
           </View>
         </View>
         <ScoreBar label="CATALYST" value={score.catalyst_trend_score} max={40} />
@@ -184,12 +189,11 @@ const styles = StyleSheet.create({
   scoreHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: space.lg,
+    gap: space.lg,
+    marginBottom: space.xl,
   },
-  totalScore: { flexDirection: 'row', alignItems: 'baseline' },
-  totalScoreValue: { ...tabular, fontSize: 44, fontWeight: '800', color: colors.text },
-  totalScoreMax: { ...tabular, fontSize: 18, color: colors.textFaint, marginLeft: 2 },
+  scoreHeaderRight: { flex: 1, alignItems: 'flex-start' },
+  ratingCaption: { ...type.bodyDim, fontSize: 12, marginTop: space.sm },
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',
