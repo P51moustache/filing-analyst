@@ -1,19 +1,22 @@
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
+import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
+import { Feather } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
-  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 
 import AnalysisResults from './src/components/AnalysisResults';
 import {
@@ -28,12 +31,14 @@ import {
   AnalysisStatusResponse,
   PickedFile,
 } from './src/types';
+import { colors, radius, space, tabular, type } from './src/theme';
 
 const ACCEPTED_TYPES = ['application/pdf', 'text/html', 'text/plain'];
 const POLL_INTERVAL_MS = 2000;
 const MAX_CONSECUTIVE_ERRORS = 3;
 
-export default function App() {
+function AppInner() {
+  const insets = useSafeAreaInsets();
   const [file, setFile] = useState<PickedFile | null>(null);
   const [customPrompt, setCustomPrompt] = useState('');
   const [analysisId, setAnalysisId] = useState<string | null>(null);
@@ -78,6 +83,22 @@ export default function App() {
     return () => clearInterval(interval);
   }, [analysisId]);
 
+  const isAnalyzing =
+    status?.status === AnalysisStatus.PROCESSING ||
+    status?.status === AnalysisStatus.PENDING ||
+    (!!analysisId && !status);
+  const isDone = status?.status === AnalysisStatus.COMPLETED && !!status.result;
+  const isFailed = status?.status === AnalysisStatus.FAILED || (!analysisId && !!error);
+
+  // Fire a single haptic when the analysis resolves.
+  useEffect(() => {
+    if (status?.status === AnalysisStatus.COMPLETED) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } else if (status?.status === AnalysisStatus.FAILED) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
+  }, [status?.status]);
+
   const pickFile = async () => {
     const result = await DocumentPicker.getDocumentAsync({
       type: ACCEPTED_TYPES,
@@ -85,6 +106,7 @@ export default function App() {
     });
     if (result.canceled || result.assets.length === 0) return;
     const asset = result.assets[0];
+    Haptics.selectionAsync();
     setFile({
       uri: asset.uri,
       name: asset.name,
@@ -95,6 +117,7 @@ export default function App() {
 
   const analyze = async () => {
     if (!file) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setIsUploading(true);
     setError(null);
     try {
@@ -111,11 +134,13 @@ export default function App() {
 
   const openReport = () => {
     if (analysisId) {
+      Haptics.selectionAsync();
       WebBrowser.openBrowserAsync(reportUrl(analysisId));
     }
   };
 
   const reset = () => {
+    Haptics.selectionAsync();
     cancelled.current = true;
     setFile(null);
     setCustomPrompt('');
@@ -124,55 +149,71 @@ export default function App() {
     setError(null);
   };
 
-  const isAnalyzing =
-    status?.status === AnalysisStatus.PROCESSING ||
-    status?.status === AnalysisStatus.PENDING ||
-    (!!analysisId && !status);
-  const isDone = status?.status === AnalysisStatus.COMPLETED && !!status.result;
-  const isFailed = status?.status === AnalysisStatus.FAILED || (!analysisId && !!error);
-
   return (
-    <SafeAreaView style={styles.safe}>
+    <View style={styles.root}>
       <StatusBar style="light" />
-      <View style={styles.appHeader}>
-        <Text style={styles.appTitle}>📊 Filing Analyst</Text>
-        <Text style={styles.appSubtitle}>AI-powered 10-K analysis</Text>
+
+      {/* Header */}
+      <View style={[styles.header, { paddingTop: insets.top + space.md }]}>
+        <Text style={styles.wordmark}>FILING ANALYST</Text>
+        <Text style={styles.tagline}>10-K INTELLIGENCE</Text>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + space.xxl }]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         {!API_BASE_URL && (
-          <View style={[styles.banner, styles.bannerWarn]}>
+          <View style={styles.banner}>
+            <Feather name="alert-circle" size={16} color={colors.warn} />
             <Text style={styles.bannerText}>
-              Could not detect the backend host. Set EXPO_PUBLIC_API_URL to your
+              Couldn't detect the backend host. Set EXPO_PUBLIC_API_URL to your
               machine's address, e.g. http://192.168.1.20:8000
             </Text>
           </View>
         )}
 
-        {/* Upload screen */}
+        {/* Upload */}
         {!analysisId && !isFailed && (
           <View>
             <Pressable
-              style={({ pressed }) => [styles.dropzone, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.dropzone,
+                file && styles.dropzoneFilled,
+                pressed && styles.pressed,
+              ]}
               onPress={pickFile}
               disabled={isUploading}
             >
-              <Text style={styles.dropIcon}>{file ? '📄' : '📤'}</Text>
+              <View style={[styles.dropIconWrap, file && styles.dropIconWrapFilled]}>
+                <Feather
+                  name={file ? 'file-text' : 'upload'}
+                  size={22}
+                  color={file ? colors.accent : colors.textDim}
+                />
+              </View>
               {file ? (
-                <Text style={styles.fileName}>{file.name}</Text>
+                <>
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {file.name}
+                  </Text>
+                  <Text style={styles.dropHint}>Tap to choose a different file</Text>
+                </>
               ) : (
                 <>
-                  <Text style={styles.dropTitle}>Choose a 10-K file</Text>
-                  <Text style={styles.dropHint}>PDF, HTML, or TXT</Text>
+                  <Text style={styles.dropTitle}>Drop a 10-K filing</Text>
+                  <Text style={styles.dropHint}>PDF · HTML · TXT</Text>
                 </>
               )}
             </Pressable>
 
-            <Text style={styles.label}>Custom analysis focus (optional)</Text>
+            <Text style={styles.label}>Focus · optional</Text>
             <TextInput
               style={styles.input}
-              placeholder="E.g. focus on semiconductor capacity and export controls…"
-              placeholderTextColor="#98a2b3"
+              placeholder="e.g. semiconductor capacity and export controls"
+              placeholderTextColor={colors.textFaint}
+              selectionColor={colors.accent}
               value={customPrompt}
               onChangeText={setCustomPrompt}
               editable={!isUploading}
@@ -189,21 +230,35 @@ export default function App() {
               disabled={!file || isUploading}
             >
               {isUploading ? (
-                <ActivityIndicator color="#fff" />
+                <ActivityIndicator color={colors.accentInk} />
               ) : (
-                <Text style={styles.primaryBtnText}>Analyze 10-K</Text>
+                <>
+                  <Feather
+                    name="zap"
+                    size={17}
+                    color={file ? colors.accentInk : colors.textFaint}
+                  />
+                  <Text style={[styles.primaryBtnText, !file && styles.primaryBtnTextDisabled]}>
+                    Analyze 10-K
+                  </Text>
+                </>
               )}
             </Pressable>
 
-            {!!error && <Text style={styles.errorText}>{error}</Text>}
+            {!!error && (
+              <View style={styles.inlineError}>
+                <Feather name="alert-triangle" size={14} color={colors.danger} />
+                <Text style={styles.errorText}>{error}</Text>
+              </View>
+            )}
           </View>
         )}
 
-        {/* Analyzing screen */}
+        {/* Analyzing */}
         {isAnalyzing && (
           <View style={styles.centered}>
-            <ActivityIndicator size="large" color="#2e6df6" />
-            <Text style={styles.analyzingTitle}>Analyzing…</Text>
+            <ActivityIndicator size="large" color={colors.accent} />
+            <Text style={styles.analyzingTitle}>Analyzing</Text>
             <Text style={styles.analyzingMsg}>{status?.message ?? 'Starting up'}</Text>
             <View style={styles.progressTrack}>
               <View style={[styles.progressFill, { width: `${status?.progress ?? 0}%` }]} />
@@ -212,7 +267,7 @@ export default function App() {
           </View>
         )}
 
-        {/* Results screen */}
+        {/* Results */}
         {isDone && status?.result && (
           <View>
             <AnalysisResults result={status.result} />
@@ -220,101 +275,171 @@ export default function App() {
               style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
               onPress={openReport}
             >
-              <Text style={styles.primaryBtnText}>📊 Open Excel Report</Text>
+              <Feather name="download" size={17} color={colors.accentInk} />
+              <Text style={styles.primaryBtnText}>Open Excel Report</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
               onPress={reset}
             >
-              <Text style={styles.secondaryBtnText}>← Analyze another 10-K</Text>
+              <Feather name="arrow-left" size={16} color={colors.accent} />
+              <Text style={styles.secondaryBtnText}>Analyze another 10-K</Text>
             </Pressable>
           </View>
         )}
 
-        {/* Failure screen */}
+        {/* Failure */}
         {isFailed && (
           <View style={styles.centered}>
+            <View style={styles.failIconWrap}>
+              <Feather name="alert-triangle" size={26} color={colors.danger} />
+            </View>
             <Text style={styles.failTitle}>Analysis failed</Text>
             <Text style={styles.failMsg}>{status?.error ?? error ?? 'Unknown error'}</Text>
             <Pressable
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
               onPress={reset}
             >
+              <Feather name="rotate-ccw" size={16} color={colors.accent} />
               <Text style={styles.secondaryBtnText}>Try again</Text>
             </Pressable>
           </View>
         )}
       </ScrollView>
-    </SafeAreaView>
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AppInner />
+    </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: '#f4f6fa',
-    paddingTop: Platform.OS === 'android' ? RNStatusBar.currentHeight : 0,
+  root: { flex: 1, backgroundColor: colors.bg },
+  header: {
+    paddingHorizontal: space.lg,
+    paddingBottom: space.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
-  appHeader: { backgroundColor: '#1a2233', paddingVertical: 18, paddingHorizontal: 20 },
-  appTitle: { color: '#fff', fontSize: 22, fontWeight: '800' },
-  appSubtitle: { color: '#aab4c5', fontSize: 13, marginTop: 2 },
-  scroll: { padding: 16, paddingBottom: 48 },
-  banner: { borderRadius: 10, padding: 12, marginBottom: 14 },
-  bannerWarn: { backgroundColor: '#fff4e5', borderWidth: 1, borderColor: '#ffd9a0' },
-  bannerText: { color: '#8a5a00', fontSize: 13, lineHeight: 19 },
+  wordmark: type.wordmark,
+  tagline: {
+    ...type.caps,
+    color: colors.accent,
+    marginTop: 3,
+  },
+  scroll: { padding: space.lg },
+
+  banner: {
+    flexDirection: 'row',
+    gap: space.sm,
+    backgroundColor: colors.warnDim,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.warn,
+    padding: space.md,
+    marginBottom: space.lg,
+  },
+  bannerText: { flex: 1, color: colors.warn, fontSize: 13, lineHeight: 19 },
+
   dropzone: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: '#cdd7e6',
-    borderStyle: 'dashed',
-    paddingVertical: 36,
-    alignItems: 'center',
-    marginBottom: 18,
-  },
-  dropIcon: { fontSize: 38, marginBottom: 8 },
-  dropTitle: { fontSize: 17, fontWeight: '600', color: '#1a2233' },
-  dropHint: { fontSize: 13, color: '#667085', marginTop: 4 },
-  fileName: { fontSize: 15, fontWeight: '600', color: '#1a2233', paddingHorizontal: 16, textAlign: 'center' },
-  label: { fontSize: 13, fontWeight: '600', color: '#475467', marginBottom: 8 },
-  input: {
-    backgroundColor: '#fff',
-    borderRadius: 10,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: '#e6e9ef',
-    padding: 12,
+    borderColor: colors.border,
+    paddingVertical: space.xl,
+    paddingHorizontal: space.lg,
+    alignItems: 'center',
+    marginBottom: space.xl,
+  },
+  dropzoneFilled: { borderColor: colors.accent },
+  dropIconWrap: {
+    width: 52,
+    height: 52,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: space.md,
+  },
+  dropIconWrapFilled: { backgroundColor: colors.accentDim },
+  dropTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
+  dropHint: { ...type.bodyDim, color: colors.textFaint, marginTop: space.xs },
+  fileName: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.text,
+    textAlign: 'center',
+    paddingHorizontal: space.md,
+  },
+
+  label: { ...type.caps, marginBottom: space.sm },
+  input: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: space.md,
     minHeight: 84,
     textAlignVertical: 'top',
-    fontSize: 14,
-    color: '#1a2233',
-    marginBottom: 18,
+    fontSize: 15,
+    color: colors.text,
+    marginBottom: space.xl,
   },
+
   primaryBtn: {
-    backgroundColor: '#2e6df6',
-    borderRadius: 10,
-    paddingVertical: 15,
+    flexDirection: 'row',
+    gap: space.sm,
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingVertical: space.lg,
     alignItems: 'center',
-    marginBottom: 12,
+    justifyContent: 'center',
+    marginBottom: space.md,
   },
-  primaryBtnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  btnDisabled: { backgroundColor: '#aac1f7' },
-  secondaryBtn: { paddingVertical: 14, alignItems: 'center' },
-  secondaryBtnText: { color: '#2e6df6', fontSize: 15, fontWeight: '600' },
-  pressed: { opacity: 0.85 },
-  centered: { alignItems: 'center', paddingVertical: 40 },
-  analyzingTitle: { fontSize: 20, fontWeight: '700', color: '#1a2233', marginTop: 18 },
-  analyzingMsg: { fontSize: 14, color: '#667085', marginTop: 6 },
+  primaryBtnText: { color: colors.accentInk, fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },
+  primaryBtnTextDisabled: { color: colors.textFaint },
+  btnDisabled: { backgroundColor: colors.surfaceAlt },
+  secondaryBtn: {
+    flexDirection: 'row',
+    gap: space.sm,
+    paddingVertical: space.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryBtnText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
+  pressed: { opacity: 0.7 },
+
+  inlineError: { flexDirection: 'row', gap: space.xs, justifyContent: 'center', marginTop: space.sm },
+  errorText: { color: colors.danger, fontSize: 14 },
+
+  centered: { alignItems: 'center', paddingVertical: 48 },
+  analyzingTitle: { fontSize: 20, fontWeight: '700', color: colors.text, marginTop: space.lg },
+  analyzingMsg: { ...type.bodyDim, marginTop: space.xs, textAlign: 'center' },
   progressTrack: {
     width: '100%',
-    height: 8,
-    backgroundColor: '#e6eaf1',
-    borderRadius: 999,
+    height: 6,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.pill,
     overflow: 'hidden',
-    marginTop: 18,
+    marginTop: space.xl,
   },
-  progressFill: { height: 8, backgroundColor: '#2e6df6' },
-  progressText: { fontSize: 13, color: '#475467', marginTop: 8 },
-  errorText: { color: '#c0392b', fontSize: 14, marginTop: 4, textAlign: 'center' },
-  failTitle: { fontSize: 20, fontWeight: '700', color: '#c0392b' },
-  failMsg: { fontSize: 14, color: '#667085', marginTop: 8, textAlign: 'center' },
+  progressFill: { height: 6, backgroundColor: colors.accent, borderRadius: radius.pill },
+  progressText: { ...tabular, fontSize: 13, color: colors.textDim, marginTop: space.sm },
+
+  failIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: radius.pill,
+    backgroundColor: colors.dangerDim,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: space.lg,
+  },
+  failTitle: { fontSize: 20, fontWeight: '700', color: colors.text },
+  failMsg: { ...type.bodyDim, marginTop: space.sm, textAlign: 'center', paddingHorizontal: space.lg },
 });

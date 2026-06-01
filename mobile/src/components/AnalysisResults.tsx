@@ -1,31 +1,26 @@
+import { Feather } from '@expo/vector-icons';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { AnalysisResult } from '../types';
-
-const RATING_COLORS: Record<string, string> = {
-  'Strong Buy': '#00B050',
-  Buy: '#92D050',
-  Hold: '#FFC000',
-  Avoid: '#FF0000',
-};
+import { colors, radius, ratingColors, space, tabular, type } from '../theme';
 
 function ratingColor(rating: string): string {
-  return RATING_COLORS[rating] ?? '#666';
+  return ratingColors[rating] ?? colors.textDim;
 }
 
 function formatPercent(value?: number): string {
-  if (value === undefined || value === null) return 'N/A';
+  if (value === undefined || value === null) return '—';
   return `${(value * 100).toFixed(1)}%`;
 }
 
 function formatCurrency(value?: number): string {
-  if (value === undefined || value === null) return 'N/A';
+  if (value === undefined || value === null) return '—';
   return `$${value.toFixed(0)}M`;
 }
 
 function formatNumber(value: number | undefined, decimals = 1, suffix = ''): string {
-  if (value === undefined || value === null) return 'N/A';
+  if (value === undefined || value === null) return '—';
   return `${value.toFixed(decimals)}${suffix}`;
 }
 
@@ -45,10 +40,20 @@ function ScoreBar({ label, value, max }: { label: string; value: number; max: nu
 }
 
 function Metric({ label, value }: { label: string; value: string }) {
+  const empty = value === '—';
   return (
     <View style={styles.metric}>
       <Text style={styles.metricLabel}>{label}</Text>
-      <Text style={styles.metricValue}>{value}</Text>
+      <Text style={[styles.metricValue, empty && styles.metricValueEmpty]}>{value}</Text>
+    </View>
+  );
+}
+
+function CardHeader({ icon, title, tint }: { icon?: keyof typeof Feather.glyphMap; title: string; tint?: string }) {
+  return (
+    <View style={styles.cardHeader}>
+      {icon && <Feather name={icon} size={15} color={tint ?? colors.textDim} />}
+      <Text style={styles.cardTitle}>{title}</Text>
     </View>
   );
 }
@@ -59,72 +64,77 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
 
   return (
     <View>
-      <View style={styles.header}>
-        <Text style={styles.company}>
-          {result.company_name} ({result.ticker})
-        </Text>
+      {/* Company */}
+      <View style={styles.companyHeader}>
+        <Text style={styles.ticker}>{result.ticker}</Text>
+        <Text style={styles.company}>{result.company_name}</Text>
         <Text style={styles.subhead}>
           {result.sector}
-          {result.fiscal_year ? ` • FY ${result.fiscal_year}` : ''}
+          {result.fiscal_year ? `  ·  FY ${result.fiscal_year}` : ''}
         </Text>
       </View>
 
       {/* Trade score */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Trade Score</Text>
+        <CardHeader icon="target" title="Trade Score" />
         <View style={styles.scoreHeader}>
           <View style={styles.totalScore}>
             <Text style={styles.totalScoreValue}>{score.total_score.toFixed(1)}</Text>
             <Text style={styles.totalScoreMax}>/100</Text>
           </View>
-          <View style={[styles.ratingBadge, { backgroundColor: ratingColor(score.rating) }]}>
-            <Text style={styles.ratingText}>{score.rating}</Text>
+          <View style={[styles.ratingBadge, { borderColor: ratingColor(score.rating) }]}>
+            <View style={[styles.ratingDot, { backgroundColor: ratingColor(score.rating) }]} />
+            <Text style={[styles.ratingText, { color: ratingColor(score.rating) }]}>
+              {score.rating}
+            </Text>
           </View>
         </View>
-        <ScoreBar label="Catalyst & Trend" value={score.catalyst_trend_score} max={40} />
-        <ScoreBar label="Quality & Cash" value={score.quality_cash_score} max={35} />
-        <ScoreBar label="Risk" value={score.risk_score} max={25} />
+        <ScoreBar label="CATALYST" value={score.catalyst_trend_score} max={40} />
+        <ScoreBar label="QUALITY" value={score.quality_cash_score} max={35} />
+        <ScoreBar label="RISK" value={score.risk_score} max={25} />
       </View>
 
       {/* Key takeaways */}
       {result.key_takeaways.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Key Takeaways</Text>
+          <CardHeader icon="check-circle" title="Key Takeaways" tint={colors.accent} />
           {result.key_takeaways.map((t, i) => (
-            <Text key={i} style={styles.bullet}>
-              • {t}
-            </Text>
+            <View key={i} style={styles.bulletRow}>
+              <Text style={styles.bulletMark}>›</Text>
+              <Text style={styles.bullet}>{t}</Text>
+            </View>
           ))}
         </View>
       )}
 
       {/* Financial metrics */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Financial Metrics</Text>
+        <CardHeader icon="bar-chart-2" title="Financial Metrics" />
         <View style={styles.metricsGrid}>
-          <Metric label="Revenue" value={formatCurrency(m.revenue)} />
-          <Metric label="Organic Growth" value={formatPercent(m.organic_growth)} />
-          <Metric label="Gross Margin" value={formatPercent(m.gross_margin)} />
-          <Metric label="Operating Margin" value={formatPercent(m.operating_margin)} />
+          <Metric label="REVENUE" value={formatCurrency(m.revenue)} />
+          <Metric label="ORGANIC GROWTH" value={formatPercent(m.organic_growth)} />
+          <Metric label="GROSS MARGIN" value={formatPercent(m.gross_margin)} />
+          <Metric label="OPERATING MARGIN" value={formatPercent(m.operating_margin)} />
           <Metric label="FCF" value={formatCurrency(m.fcf)} />
-          <Metric label="FCF/NI" value={formatNumber(m.fcf_to_ni, 2)} />
+          <Metric label="FCF / NI" value={formatNumber(m.fcf_to_ni, 2)} />
           <Metric label="DSO" value={formatNumber(m.dso, 0, ' days')} />
-          <Metric label="Cash Conv. Cycle" value={formatNumber(m.ccc, 0, ' days')} />
-          <Metric label="Net Debt" value={formatCurrency(m.net_debt)} />
-          <Metric label="Debt/EBITDA" value={formatNumber(m.debt_to_ebitda, 1, 'x')} />
-          <Metric label="SBC % Revenue" value={formatPercent(m.sbc_pct_revenue)} />
-          <Metric label="Shareholder Yield" value={formatPercent(m.shareholder_yield)} />
+          <Metric label="CASH CONV. CYCLE" value={formatNumber(m.ccc, 0, ' days')} />
+          <Metric label="NET DEBT" value={formatCurrency(m.net_debt)} />
+          <Metric label="DEBT / EBITDA" value={formatNumber(m.debt_to_ebitda, 1, 'x')} />
+          <Metric label="SBC % REVENUE" value={formatPercent(m.sbc_pct_revenue)} />
+          <Metric label="SHAREHOLDER YIELD" value={formatPercent(m.shareholder_yield)} />
         </View>
       </View>
 
       {/* Red flags */}
       {risks.red_flags.length > 0 && (
         <View style={[styles.card, styles.riskCard]}>
-          <Text style={styles.cardTitle}>⚠️ Red Flags</Text>
+          <CardHeader icon="alert-triangle" title="Red Flags" tint={colors.danger} />
           {risks.red_flags.map((flag, i) => (
-            <Text key={i} style={styles.bullet}>
-              • {flag}
-            </Text>
+            <View key={i} style={styles.bulletRow}>
+              <Text style={[styles.bulletMark, { color: colors.danger }]}>›</Text>
+              <Text style={styles.bullet}>{flag}</Text>
+            </View>
           ))}
         </View>
       )}
@@ -132,11 +142,12 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
       {/* Catalysts */}
       {catalysts.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>📈 Catalysts</Text>
+          <CardHeader icon="trending-up" title="Catalysts" tint={colors.accent} />
           {catalysts.map((c, i) => (
-            <Text key={i} style={styles.bullet}>
-              • {c}
-            </Text>
+            <View key={i} style={styles.bulletRow}>
+              <Text style={[styles.bulletMark, { color: colors.accent }]}>›</Text>
+              <Text style={styles.bullet}>{c}</Text>
+            </View>
           ))}
         </View>
       )}
@@ -144,7 +155,7 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
       {/* AI insights */}
       {!!result.ai_insights && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>AI Analysis</Text>
+          <CardHeader icon="cpu" title="AI Analysis" />
           <Text style={styles.insights}>{result.ai_insights}</Text>
         </View>
       )}
@@ -153,50 +164,66 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
 }
 
 const styles = StyleSheet.create({
-  header: { marginBottom: 12 },
-  company: { fontSize: 22, fontWeight: '700', color: '#1a2233' },
-  subhead: { fontSize: 14, color: '#667085', marginTop: 2 },
+  companyHeader: { marginBottom: space.lg },
+  ticker: { ...type.caps, color: colors.accent, fontSize: 13, letterSpacing: 1.5 },
+  company: { fontSize: 24, fontWeight: '800', color: colors.text, letterSpacing: -0.4, marginTop: 2 },
+  subhead: { ...type.bodyDim, marginTop: space.xs },
+
   card: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: space.lg,
+    marginBottom: space.md,
     borderWidth: 1,
-    borderColor: '#e6e9ef',
+    borderColor: colors.border,
   },
-  riskCard: { borderColor: '#f5c2c2', backgroundColor: '#fff7f7' },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: '#1a2233', marginBottom: 12 },
+  riskCard: { borderColor: 'rgba(255, 92, 108, 0.4)', backgroundColor: colors.dangerDim },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.lg },
+  cardTitle: type.cardTitle,
+
   scoreHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
+    marginBottom: space.lg,
   },
   totalScore: { flexDirection: 'row', alignItems: 'baseline' },
-  totalScoreValue: { fontSize: 40, fontWeight: '800', color: '#1a2233' },
-  totalScoreMax: { fontSize: 18, color: '#98a2b3', marginLeft: 2 },
-  ratingBadge: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999 },
-  ratingText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  scoreRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
-  scoreLabel: { width: 110, fontSize: 13, color: '#475467' },
+  totalScoreValue: { ...tabular, fontSize: 44, fontWeight: '800', color: colors.text },
+  totalScoreMax: { ...tabular, fontSize: 18, color: colors.textFaint, marginLeft: 2 },
+  ratingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  ratingDot: { width: 8, height: 8, borderRadius: radius.pill },
+  ratingText: { fontWeight: '700', fontSize: 14, letterSpacing: 0.2 },
+
+  scoreRow: { flexDirection: 'row', alignItems: 'center', marginBottom: space.md },
+  scoreLabel: { ...type.caps, width: 92 },
   scoreTrack: {
     flex: 1,
-    height: 8,
-    backgroundColor: '#eef1f6',
-    borderRadius: 999,
+    height: 6,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.pill,
     overflow: 'hidden',
-    marginHorizontal: 8,
+    marginHorizontal: space.sm,
   },
-  scoreFill: { height: 8, backgroundColor: '#2e6df6', borderRadius: 999 },
-  scoreNumber: { width: 56, fontSize: 12, color: '#475467', textAlign: 'right' },
-  bullet: { fontSize: 14, color: '#344054', lineHeight: 21, marginBottom: 6 },
-  metricsGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
-  metric: {
-    width: '50%',
-    paddingHorizontal: 6,
-    marginBottom: 14,
-  },
-  metricLabel: { fontSize: 12, color: '#667085', marginBottom: 2 },
-  metricValue: { fontSize: 16, fontWeight: '600', color: '#1a2233' },
-  insights: { fontSize: 14, color: '#344054', lineHeight: 22 },
+  scoreFill: { height: 6, backgroundColor: colors.accent, borderRadius: radius.pill },
+  scoreNumber: { ...tabular, width: 56, fontSize: 12, color: colors.textDim, textAlign: 'right' },
+
+  bulletRow: { flexDirection: 'row', gap: space.sm, marginBottom: space.sm },
+  bulletMark: { ...tabular, color: colors.textDim, fontSize: 15, lineHeight: 22 },
+  bullet: { flex: 1, ...type.body, fontSize: 14, lineHeight: 21 },
+
+  metricsGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -space.sm },
+  metric: { width: '50%', paddingHorizontal: space.sm, marginBottom: space.lg },
+  metricLabel: { ...type.caps, fontSize: 10, marginBottom: space.xs },
+  metricValue: { ...tabular, fontSize: 17, fontWeight: '600', color: colors.text },
+  metricValueEmpty: { color: colors.textFaint, fontWeight: '400' },
+
+  insights: { ...type.body, fontSize: 14, color: colors.text, lineHeight: 22 },
 });
