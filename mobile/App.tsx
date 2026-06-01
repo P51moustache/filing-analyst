@@ -21,6 +21,7 @@ import {
 } from 'react-native-safe-area-context';
 
 import AnalysisResults from './src/components/AnalysisResults';
+import ProgressBar from './src/components/ProgressBar';
 import {
   API_BASE_URL,
   getStatus,
@@ -268,14 +269,14 @@ function AppInner() {
 
         {/* Analyzing */}
         {isAnalyzing && (
-          <View style={styles.centered}>
-            <ActivityIndicator size="large" color={colors.accent} />
-            <Text style={styles.analyzingTitle}>Analyzing</Text>
-            <Text style={styles.analyzingMsg}>{status?.message ?? 'Starting up'}</Text>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${status?.progress ?? 0}%` }]} />
+          <View style={styles.analyzingCard}>
+            <View style={styles.analyzingTop}>
+              <ActivityIndicator color={colors.accent} />
+              <Text style={styles.analyzingTitle}>Analyzing 10-K</Text>
             </View>
-            <Text style={styles.progressText}>{status?.progress ?? 0}%</Text>
+            <Text style={styles.analyzingPct}>{status?.progress ?? 0}%</Text>
+            <ProgressBar progress={status?.progress ?? 0} />
+            <Text style={styles.analyzingMsg}>{status?.message ?? 'Starting up'}</Text>
           </View>
         )}
 
@@ -436,18 +437,18 @@ const styles = StyleSheet.create({
   errorText: { color: colors.danger, fontSize: 14 },
 
   centered: { alignItems: 'center', paddingVertical: 48 },
-  analyzingTitle: { fontSize: 20, fontWeight: '700', color: colors.text, marginTop: space.lg },
-  analyzingMsg: { ...type.bodyDim, marginTop: space.xs, textAlign: 'center' },
-  progressTrack: {
-    width: '100%',
-    height: 6,
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radius.pill,
-    overflow: 'hidden',
+  analyzingCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: space.xl,
     marginTop: space.xl,
   },
-  progressFill: { height: 6, backgroundColor: colors.accent, borderRadius: radius.pill },
-  progressText: { ...tabular, fontSize: 13, color: colors.textDim, marginTop: space.sm },
+  analyzingTop: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  analyzingTitle: { fontSize: 18, fontWeight: '700', color: colors.text },
+  analyzingPct: { ...tabular, fontSize: 44, fontWeight: '800', color: colors.text, marginVertical: space.md },
+  analyzingMsg: { ...type.bodyDim, marginTop: space.md },
 
   failIconWrap: {
     width: 56,

@@ -1,11 +1,13 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { colors, tabular } from '../theme';
 
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+
 /**
- * Circular gauge for the 0-100 trade score. The arc fills proportionally and is
+ * Circular gauge for the 0-100 trade score. The arc sweeps up on mount and is
  * tinted by the rating color; the score sits in the center in tabular mono.
  */
 export default function ScoreGauge({
@@ -24,8 +26,23 @@ export default function ScoreGauge({
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const pct = Math.max(0, Math.min(1, value / max));
-  const offset = circumference * (1 - pct);
   const center = size / 2;
+
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: pct,
+      duration: 950,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false, // strokeDashoffset isn't native-drivable
+    }).start();
+  }, [pct, anim]);
+
+  // anim 0->pct maps to a dash offset of full-circumference (empty) -> final.
+  const strokeDashoffset = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [circumference, 0],
+  });
 
   return (
     <View style={{ width: size, height: size }}>
@@ -40,7 +57,7 @@ export default function ScoreGauge({
           fill="none"
         />
         {/* Progress — rotated so it starts at 12 o'clock */}
-        <Circle
+        <AnimatedCircle
           cx={center}
           cy={center}
           r={radius}
@@ -49,7 +66,7 @@ export default function ScoreGauge({
           fill="none"
           strokeLinecap="round"
           strokeDasharray={`${circumference} ${circumference}`}
-          strokeDashoffset={offset}
+          strokeDashoffset={strokeDashoffset}
           transform={`rotate(-90 ${center} ${center})`}
         />
       </Svg>
