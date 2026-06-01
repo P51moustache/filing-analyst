@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, Easing, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 
 import ScoreGauge from './ScoreGauge';
 import { AnalysisResult } from '../types';
@@ -63,6 +63,34 @@ function CardHeader({ icon, title, tint }: { icon?: keyof typeof Feather.glyphMa
   );
 }
 
+/** Fades + slides its children up on mount; `delay` staggers sibling sections. */
+function FadeInView({
+  children,
+  delay = 0,
+  style,
+}: {
+  children: React.ReactNode;
+  delay?: number;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const a = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(a, {
+      toValue: 1,
+      duration: 420,
+      delay,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [a, delay]);
+  const translateY = a.interpolate({ inputRange: [0, 1], outputRange: [14, 0] });
+  return (
+    <Animated.View style={[style, { opacity: a, transform: [{ translateY }] }]}>
+      {children}
+    </Animated.View>
+  );
+}
+
 export default function AnalysisResults({ result }: { result: AnalysisResult }) {
   const { financial_metrics: m, risk_indicators: risks, trade_score: score } = result;
   const catalysts = result.catalyst_info?.catalysts ?? [];
@@ -70,17 +98,17 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
   return (
     <View>
       {/* Company */}
-      <View style={styles.companyHeader}>
+      <FadeInView style={styles.companyHeader} delay={0}>
         <Text style={styles.ticker}>{result.ticker}</Text>
         <Text style={styles.company}>{result.company_name}</Text>
         <Text style={styles.subhead}>
           {result.sector}
           {result.fiscal_year ? `  ·  FY ${result.fiscal_year}` : ''}
         </Text>
-      </View>
+      </FadeInView>
 
       {/* Trade score */}
-      <View style={styles.card}>
+      <FadeInView style={styles.card} delay={70}>
         <CardHeader icon="target" title="Trade Score" />
         <View style={styles.scoreHeader}>
           <ScoreGauge value={score.total_score} color={ratingColor(score.rating)} />
@@ -97,11 +125,11 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
         <ScoreBar label="CATALYST" value={score.catalyst_trend_score} max={40} />
         <ScoreBar label="QUALITY" value={score.quality_cash_score} max={35} />
         <ScoreBar label="RISK" value={score.risk_score} max={25} />
-      </View>
+      </FadeInView>
 
       {/* Key takeaways */}
       {result.key_takeaways.length > 0 && (
-        <View style={styles.card}>
+        <FadeInView style={styles.card} delay={140}>
           <CardHeader icon="check-circle" title="Key Takeaways" tint={colors.accent} />
           {result.key_takeaways.map((t, i) => (
             <View key={i} style={styles.bulletRow}>
@@ -109,11 +137,11 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
               <Text style={styles.bullet}>{t}</Text>
             </View>
           ))}
-        </View>
+        </FadeInView>
       )}
 
       {/* Financial metrics */}
-      <View style={styles.card}>
+      <FadeInView style={styles.card} delay={210}>
         <CardHeader icon="bar-chart-2" title="Financial Metrics" />
         <View style={styles.metricsGrid}>
           <Metric label="REVENUE" value={formatCurrency(m.revenue)} />
@@ -129,11 +157,11 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
           <Metric label="SBC % REVENUE" value={formatPercent(m.sbc_pct_revenue)} />
           <Metric label="SHAREHOLDER YIELD" value={formatPercent(m.shareholder_yield)} />
         </View>
-      </View>
+      </FadeInView>
 
       {/* Red flags */}
       {risks.red_flags.length > 0 && (
-        <View style={[styles.card, styles.riskCard]}>
+        <FadeInView style={[styles.card, styles.riskCard]} delay={280}>
           <CardHeader icon="alert-triangle" title="Red Flags" tint={colors.danger} />
           {risks.red_flags.map((flag, i) => (
             <View key={i} style={styles.bulletRow}>
@@ -141,12 +169,12 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
               <Text style={styles.bullet}>{flag}</Text>
             </View>
           ))}
-        </View>
+        </FadeInView>
       )}
 
       {/* Catalysts */}
       {catalysts.length > 0 && (
-        <View style={styles.card}>
+        <FadeInView style={styles.card} delay={350}>
           <CardHeader icon="trending-up" title="Catalysts" tint={colors.accent} />
           {catalysts.map((c, i) => (
             <View key={i} style={styles.bulletRow}>
@@ -154,15 +182,15 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
               <Text style={styles.bullet}>{c}</Text>
             </View>
           ))}
-        </View>
+        </FadeInView>
       )}
 
       {/* AI insights */}
       {!!result.ai_insights && (
-        <View style={styles.card}>
+        <FadeInView style={styles.card} delay={420}>
           <CardHeader icon="cpu" title="AI Analysis" />
           <Text style={styles.insights}>{result.ai_insights}</Text>
-        </View>
+        </FadeInView>
       )}
     </View>
   );
