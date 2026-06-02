@@ -115,9 +115,8 @@ class DocumentParser:
                 r'Item\s+1A[\.\s]+Risk\s+Factors',
             ],
             "item_7_mda": [
-                r'ITEM\s+7[\.\s]+MANAGEMENT[\'\']?S\s+DISCUSSION',
-                r'ITEM\s+7[\s\-]+MANAGEMENT[\'\']?S\s+DISCUSSION',
-                r'Item\s+7[\.\s]+Management[\'\']?s\s+Discussion',
+                # Apostrophe in "Management's" may be straight ('), curly (’/‘), or absent.
+                r'ITEM\s+7[\.\s\-]+MANAGEMENT[’‘\']?S\s+DISCUSSION',
             ],
             "item_7a_market_risk": [
                 r'ITEM\s+7A[\.\s]+QUANTITATIVE\s+AND\s+QUALITATIVE',
@@ -133,25 +132,26 @@ class DocumentParser:
             ]
         }
 
-        # Extract each section
+        # Each section header (e.g. "Item 7. Management's Discussion...") appears in
+        # the table of contents AND at the real section. Because the patterns require
+        # the section *title*, they only match those two places — so the LATEST match
+        # is the real body header (past the TOC). We then bound each section by the
+        # next section's start, which avoids cutting on inline cross-references like
+        # "...see Part II, Item 8..." (a problem when scanning for the next "Item N").
+        starts: Dict[str, int] = {}
         for section_key, pattern_list in patterns.items():
+            best_pos = None
             for pattern in pattern_list:
-                matches = list(re.finditer(pattern, text, re.IGNORECASE))
-                if matches:
-                    start = matches[0].start()
-                    # Find the next item or end of document
-                    next_item = re.search(
-                        r'ITEM\s+\d+[A-Z]?[\.\s\-]',
-                        text[start + 50:],
-                        re.IGNORECASE
-                    )
-                    if next_item:
-                        end = start + 50 + next_item.start()
-                    else:
-                        end = len(text)
+                for match in re.finditer(pattern, text, re.IGNORECASE):
+                    if best_pos is None or match.start() > best_pos:
+                        best_pos = match.start()
+            if best_pos is not None:
+                starts[section_key] = best_pos
 
-                    sections[section_key] = text[start:end]
-                    break
+        ordered = sorted(starts.items(), key=lambda kv: kv[1])
+        for i, (section_key, pos) in enumerate(ordered):
+            end = ordered[i + 1][1] if i + 1 < len(ordered) else len(text)
+            sections[section_key] = text[pos:end]
 
         return sections
 

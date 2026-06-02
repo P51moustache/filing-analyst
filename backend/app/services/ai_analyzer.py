@@ -126,7 +126,11 @@ class AIAnalyzer:
         Returns a plain dict in the shape the scoring + reporting pipeline expects.
         Raises RuntimeError on an API failure or an unparseable / refused response.
         """
-        filing_content = self._build_filing_content(sections, metadata, custom_prompt)
+        # When XBRL supplies the numbers, the model doesn't need Item 8 (the
+        # financial statements) — drop it to cut tokens; it focuses on the prose.
+        filing_content = self._build_filing_content(
+            sections, metadata, custom_prompt, skip_financials=bool(xbrl_financials)
+        )
         filing_content = self._enforce_token_budget(filing_content)
 
         try:
@@ -173,6 +177,7 @@ class AIAnalyzer:
         sections: Dict[str, str],
         metadata: Dict[str, Optional[str]],
         custom_prompt: Optional[str],
+        skip_financials: bool = False,
     ) -> str:
         """Assemble the user-message content: company header + filing text + custom focus.
 
@@ -194,9 +199,10 @@ class AIAnalyzer:
             ("Item 1A - Risk Factors", sections.get("item_1a_risk_factors", "")),
             ("Item 7 - MD&A", sections.get("item_7_mda", "")),
             ("Item 7A - Market Risk", sections.get("item_7a_market_risk", "")),
-            ("Item 8 - Financials", sections.get("item_8_financials", "")),
-            ("Item 9A - Controls", sections.get("item_9a_controls", "")),
         ]
+        if not skip_financials:
+            labeled.append(("Item 8 - Financials", sections.get("item_8_financials", "")))
+        labeled.append(("Item 9A - Controls", sections.get("item_9a_controls", "")))
         sections_valid = any(len(text) > 500 for _, text in labeled)
 
         body_parts = [header, "\nFILING:\n"]
@@ -256,6 +262,7 @@ class AIAnalyzer:
         "gross_margin", "operating_margin", "sbc_pct_revenue", "cogs",
         "fcf", "fcf_margin", "fcf_to_ni", "dso", "dio", "dpo", "ccc",
         "net_debt", "debt_to_ebitda", "interest_coverage", "dilution_pct", "accruals_ratio",
+        "shareholder_yield",
     ]
 
     def _to_analysis_dict(
@@ -391,6 +398,26 @@ class AIAnalyzer:
         ni, cfo, ta = g("net_income"), g("cash_from_operations"), g("total_assets")
         if fm.get("accruals_ratio") is None and ni is not None and cfo is not None and ta and ta > 0:
             fm["accruals_ratio"] = round((ni - cfo) / ta, 4)
+
+        # Valuation (needs a price + shares outstanding). All $ figures are in $M.
+        price, shares_out = g("price"), g("shares_outstanding")
+        if price is not None and shares_out:
+            mcap = round(price * shares_out / 1_000_000, 1)
+            fm["market_cap"] = mcap
+            ni2 = g("net_income")
+            if fm.get("pe_ratio") is None and ni2 and ni2 > 0:
+                fm["pe_ratio"] = round(mcap / ni2, 1)
+            nd = g("net_debt")
+            ev = mcap + (nd if nd is not None else 0)
+            fm["ev"] = round(ev, 1)
+            ebitda2 = g("ebitda")
+            if fm.get("ev_ebitda") is None and ebitda2 and ebitda2 > 0:
+                fm["ev_ebitda"] = round(ev / ebitda2, 1)
+            if fm.get("ev_sales") is None and rev:
+                fm["ev_sales"] = round(ev / rev, 2)
+            bb, dv = g("buybacks"), g("dividends")
+            if fm.get("shareholder_yield") is None and (bb is not None or dv is not None):
+                fm["shareholder_yield"] = round(((bb or 0) + (dv or 0)) / mcap, 4)
 
         return fm
 

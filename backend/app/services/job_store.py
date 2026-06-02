@@ -68,6 +68,8 @@ class JobStore:
                 conn.execute("ALTER TABLE analyses ADD COLUMN cik INTEGER")
             if "period_end" not in cols:
                 conn.execute("ALTER TABLE analyses ADD COLUMN period_end TEXT")
+            if "ticker" not in cols:
+                conn.execute("ALTER TABLE analyses ADD COLUMN ticker TEXT")
             # Shared, content-addressed cache: a filing analyzed once (by anyone) is
             # never re-sent to the model. Keyed by SEC accession (or an upload hash).
             conn.execute(
@@ -93,6 +95,7 @@ class JobStore:
         filing_key: Optional[str] = None,
         cik: Optional[int] = None,
         period_end: Optional[str] = None,
+        ticker: Optional[str] = None,
     ) -> str:
         """Insert a new PENDING job and return its id."""
         analysis_id = str(uuid.uuid4())
@@ -100,8 +103,8 @@ class JobStore:
             conn.execute(
                 """
                 INSERT INTO analyses
-                    (id, status, progress, file_path, filename, file_size, created_at, message, filing_key, cik, period_end)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, status, progress, file_path, filename, file_size, created_at, message, filing_key, cik, period_end, ticker)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     analysis_id,
@@ -115,6 +118,7 @@ class JobStore:
                     filing_key,
                     cik,
                     period_end,
+                    ticker,
                 ),
             )
         return analysis_id

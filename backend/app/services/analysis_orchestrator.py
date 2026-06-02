@@ -7,6 +7,7 @@ from app.services.ai_analyzer import AIAnalyzer
 from app.services.report_generator import ReportGenerator
 from app.services.job_store import JobStore
 from app.services.xbrl_client import XBRLClient
+from app.services import quotes_client
 from app.models.schemas import AnalysisStatus, AnalysisResult
 
 
@@ -30,12 +31,13 @@ class AnalysisOrchestrator:
         filing_key: Optional[str] = None,
         cik: Optional[int] = None,
         period_end: Optional[str] = None,
+        ticker: Optional[str] = None,
     ) -> str:
         """
         Create a new analysis job
         Returns analysis_id
         """
-        return self.store.create(file_path, filename, file_size, filing_key, cik, period_end)
+        return self.store.create(file_path, filename, file_size, filing_key, cik, period_end, ticker)
 
     def get_cached_result(self, filing_key: str) -> Optional[Dict]:
         """Return a cached analysis result for a filing key, or None."""
@@ -77,6 +79,11 @@ class AnalysisOrchestrator:
             if job.get("cik"):
                 self._update_status(analysis_id, AnalysisStatus.PROCESSING, 25, "Fetching financials from SEC XBRL...")
                 xbrl_financials = await self.xbrl.fetch_financials(job["cik"], job.get("period_end") or None)
+                # Add a current price (best-effort) so valuation can be computed.
+                if xbrl_financials and job.get("ticker"):
+                    price = await quotes_client.get_price(job["ticker"])
+                    if price is not None:
+                        xbrl_financials["price"] = price
 
             self._update_status(analysis_id, AnalysisStatus.PROCESSING, 35, "Running AI analysis...")
 

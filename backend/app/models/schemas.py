@@ -75,6 +75,15 @@ class FinancialMetrics(BaseModel):
     dividends: Optional[float] = None
     shareholder_yield: Optional[float] = None
 
+    # Valuation (needs a current stock price, fetched separately; not in the 10-K)
+    price: Optional[float] = None
+    shares_outstanding: Optional[float] = None
+    market_cap: Optional[float] = None
+    pe_ratio: Optional[float] = None
+    ev: Optional[float] = None
+    ev_ebitda: Optional[float] = None
+    ev_sales: Optional[float] = None
+
     # Other
     capex: Optional[float] = None
     deferred_revenue: Optional[float] = None

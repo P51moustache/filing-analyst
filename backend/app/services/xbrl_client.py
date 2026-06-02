@@ -46,6 +46,7 @@ _CONCEPTS: Dict[str, List[str]] = {
         "DepreciationDepletionAndAmortization",
         "DepreciationAmortizationAndAccretionNet",
         "DepreciationAndAmortization",
+        "DepreciationAmortizationAndOther",
     ],
     "interest_expense": ["InterestExpense", "InterestExpenseDebt"],
     "cash_from_operations": [
@@ -168,6 +169,15 @@ class XBRLClient:
             # Monetary -> millions; shares stay as raw counts (used only in ratios).
             raw[field] = val if field in _SHARE_FIELDS else round(val / 1_000_000, 1)
 
+        # D&A fallback: some companies (e.g. MSFT) split depreciation and
+        # amortization into separate concepts with no combined tag — sum them.
+        if "depreciation_amortization" not in raw:
+            dep = _pick(_merged_facts(gaap, ["Depreciation"], True), target_end)
+            amort = _pick(_merged_facts(gaap, ["AmortizationOfIntangibleAssets"], True), target_end)
+            parts = [v for v in (dep, amort) if v is not None]
+            if parts:
+                raw["depreciation_amortization"] = round(sum(parts) / 1_000_000, 1)
+
         # Composite figures.
         debt = sum(raw.get(k, 0) for k in ("lt_debt", "st_debt", "commercial_paper"))
         if debt:
@@ -175,6 +185,16 @@ class XBRLClient:
         cash_inv = sum(raw.get(k, 0) for k in ("cash", "st_investments", "lt_investments"))
         if cash_inv:
             raw["cash_and_investments"] = round(cash_inv, 1)
+
+        # Shares outstanding (cover-page, most recent) from the DEI taxonomy — for market cap.
+        dei = data.get("facts", {}).get("dei", {})
+        so_node = dei.get("EntityCommonStockSharesOutstanding")
+        if so_node:
+            so_facts = [f for arr in so_node.get("units", {}).values() for f in arr]
+            if so_facts:
+                latest = max(so_facts, key=lambda x: x.get("end", ""))
+                if isinstance(latest.get("val"), (int, float)):
+                    raw["shares_outstanding"] = float(latest["val"])
 
         raw["_period_end"] = target_end
         raw["_fiscal_year"] = int(target_end[:4])
