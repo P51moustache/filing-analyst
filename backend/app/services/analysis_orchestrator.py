@@ -4,7 +4,6 @@ import asyncio
 from app.config import settings
 from app.services.document_parser import DocumentParser
 from app.services.ai_analyzer import AIAnalyzer
-from app.services.report_generator import ReportGenerator
 from app.services.job_store import JobStore
 from app.services.xbrl_client import XBRLClient
 from app.services import quotes_client
@@ -18,7 +17,6 @@ class AnalysisOrchestrator:
     def __init__(self, reports_dir: str = "./reports"):
         self.parser = DocumentParser()
         self.analyzer = AIAnalyzer()
-        self.report_gen = ReportGenerator(reports_dir)
         self.xbrl = XBRLClient()
         # Durable, bounded job store (survives restarts; old jobs + files are pruned).
         self.store = JobStore(settings.db_path)
@@ -103,20 +101,11 @@ class AnalysisOrchestrator:
             if mapped_sector:
                 analysis_result["sector"] = mapped_sector
 
-            self._update_status(analysis_id, AnalysisStatus.PROCESSING, 70, "Calculating trade score...")
+            self._update_status(analysis_id, AnalysisStatus.PROCESSING, 80, "Calculating trade score...")
 
             # Calculate trade score
             trade_score = self.analyzer.calculate_trade_score(analysis_result)
             analysis_result['trade_score'] = trade_score
-
-            self._update_status(analysis_id, AnalysisStatus.PROCESSING, 85, "Generating Excel report...")
-
-            # Generate report
-            report_path = await asyncio.to_thread(
-                self.report_gen.generate_excel_report,
-                analysis_result,
-                analysis_id
-            )
 
             # Build final result
             result = AnalysisResult(
@@ -138,7 +127,6 @@ class AnalysisOrchestrator:
                 top_customers=analysis_result.get('top_customers'),
                 ai_insights=analysis_result.get('ai_insights', ''),
                 key_takeaways=analysis_result.get('key_takeaways', []),
-                excel_report_path=report_path
             )
 
             result_dict = result.model_dump()
@@ -151,13 +139,10 @@ class AnalysisOrchestrator:
             )
 
             # Cache the result under the filing key so this filing is never
-            # re-analyzed (by this or any other user). Stored without the
-            # per-analysis report path, which is regenerated per request.
+            # re-analyzed (by this or any other user).
             filing_key = job.get("filing_key")
             if filing_key:
-                cacheable = dict(result_dict)
-                cacheable.pop("excel_report_path", None)
-                self.store.put_cached(filing_key, cacheable)
+                self.store.put_cached(filing_key, result_dict)
 
         except Exception as e:
             self._update_status(
@@ -184,7 +169,3 @@ class AnalysisOrchestrator:
     def get_status(self, analysis_id: str) -> Optional[Dict]:
         """Get analysis status"""
         return self.store.get(analysis_id)
-
-    def get_report_path(self, analysis_id: str) -> Optional[str]:
-        """Get report file path"""
-        return self.store.get_report_path(analysis_id)

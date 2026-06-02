@@ -180,30 +180,19 @@ class JobStore:
         job["result"] = json.loads(job["result"]) if job["result"] else None
         return job
 
-    def get_report_path(self, analysis_id: str) -> Optional[str]:
-        """Return the Excel report path for a completed job, if any."""
-        job = self.get(analysis_id)
-        if job and job.get("result"):
-            return job["result"].get("excel_report_path")
-        return None
-
     def prune_expired(self, retention_hours: int) -> int:
-        """Delete jobs older than `retention_hours`, with their files. Returns the count.
-
-        Best-effort file removal: a missing or already-deleted file is not an error.
+        """Delete jobs older than `retention_hours`, with their uploaded files.
+        Returns the count. Best-effort file removal: a missing file is not an error.
         """
         if retention_hours <= 0:
             return 0
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, file_path, result FROM analyses WHERE created_at < ?", (cutoff,)
+                "SELECT id, file_path FROM analyses WHERE created_at < ?", (cutoff,)
             ).fetchall()
             for row in rows:
                 self._remove_file(row["file_path"])
-                if row["result"]:
-                    report_path = json.loads(row["result"]).get("excel_report_path")
-                    self._remove_file(report_path)
             conn.execute("DELETE FROM analyses WHERE created_at < ?", (cutoff,))
         if rows:
             logger.info("Pruned %d analyses older than %dh", len(rows), retention_hours)

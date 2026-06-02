@@ -238,7 +238,6 @@ class AnalysisResult(BaseModel):
     key_takeaways: List[str] = []
 
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    excel_report_path: Optional[str] = None
 
 
 class AnalysisStatusResponse(BaseModel):

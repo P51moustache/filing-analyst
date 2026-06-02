@@ -1,7 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
-import * as WebBrowser from 'expo-web-browser';
 import { Feather } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -30,7 +29,6 @@ import {
   compareYoY,
   fetchByTicker,
   getStatus,
-  reportUrl,
   startAnalysis,
   uploadFiling,
 } from './src/api';
@@ -256,13 +254,6 @@ function AppInner() {
     setIsCached(false);
     setYoy(null);
     setYoyError(null);
-  };
-
-  const openReport = () => {
-    if (analysisId) {
-      Haptics.selectionAsync();
-      WebBrowser.openBrowserAsync(reportUrl(analysisId));
-    }
   };
 
   const isFailed = status?.status === AnalysisStatus.FAILED;
@@ -494,7 +485,7 @@ function AppInner() {
               </View>
             )}
 
-            {isCached ? (
+            {isCached && (
               <Pressable
                 style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
                 onPress={() => analyzeTicker(activeResult.ticker)}
@@ -503,16 +494,6 @@ function AppInner() {
               >
                 <Feather name="refresh-cw" size={16} color={colors.accentInk} />
                 <Text style={styles.primaryBtnText}>Re-analyze latest filing</Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-                onPress={openReport}
-                accessibilityRole="button"
-                accessibilityLabel="Open Excel report"
-              >
-                <Feather name="download" size={17} color={colors.accentInk} />
-                <Text style={styles.primaryBtnText}>Open Excel Report</Text>
               </Pressable>
             )}
             <Pressable

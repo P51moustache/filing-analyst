@@ -130,7 +130,3 @@ export async function getStatus(analysisId: string): Promise<AnalysisStatusRespo
   }
   return res.json();
 }
-
-export function reportUrl(analysisId: string): string {
-  return `${API_BASE_URL}/api/report/${analysisId}`;
-}

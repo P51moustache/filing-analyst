@@ -1,5 +1,4 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Form
-from fastapi.responses import FileResponse
 from typing import Optional
 from pydantic import BaseModel
 import os
@@ -233,23 +232,6 @@ async def get_analysis_status(analysis_id: str) -> AnalysisStatusResponse:
         message=status["message"],
         result=status.get("result"),
         error=status.get("error")
-    )
-
-
-@router.get("/report/{analysis_id}")
-async def download_report(analysis_id: str):
-    """
-    Download Excel report for completed analysis
-    """
-    report_path = orchestrator.get_report_path(analysis_id)
-
-    if not report_path or not os.path.exists(report_path):
-        raise HTTPException(status_code=404, detail="Report not found")
-
-    return FileResponse(
-        report_path,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        filename=os.path.basename(report_path)
     )
 
 
