@@ -103,9 +103,9 @@ class ReportGenerator:
             ("Catalysts", 50),
 
             # Scoring
-            ("Catalyst Score /40", 18),
-            ("Quality Score /35", 16),
-            ("Risk Score /25", 14),
+            ("Quality Score /50", 16),
+            ("Value Score /30", 14),
+            ("Risk Score /20", 14),
             ("Total Score /100", 15),
             ("Rating", 12),
 
@@ -251,8 +251,8 @@ class ReportGenerator:
             catalyst_str,
 
             # Scoring
-            fmt_num(trade_score.get('catalyst_trend_score', 0), 1),
-            fmt_num(trade_score.get('quality_cash_score', 0), 1),
+            fmt_num(trade_score.get('quality_score', 0), 1),
+            fmt_num(trade_score.get('value_score'), 1),
             fmt_num(trade_score.get('risk_score', 0), 1),
             fmt_num(trade_score.get('total_score', 0), 1),
             trade_score.get('rating', 'N/A'),

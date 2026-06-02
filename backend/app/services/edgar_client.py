@@ -47,6 +47,37 @@ class CompanyFilings:
     cik: int
     company_name: str
     filings: List[Filing]  # most recent first
+    sic: Optional[int] = None
+
+
+def sector_from_sic(sic: Optional[int]) -> Optional[str]:
+    """Map an SEC SIC code to one of our sector labels (deterministic, no AI)."""
+    if sic is None:
+        return None
+    s = int(sic)
+    # Software (7372) and internet/computer services map to the broad Technology
+    # bucket; SIC can't distinguish a pure-SaaS model, so SaaS stays AI-only.
+    if 7370 <= s <= 7379 or s in (3571, 3572, 3576, 3577):
+        return "Technology"
+    if s in (3559, 3661, 3663, 3669, 3674) or 3670 <= s <= 3679:
+        return "Semiconductors & Hardware"
+    if 4800 <= s <= 4899 or 2700 <= s <= 2799 or 7800 <= s <= 7999:
+        return "Communications & Media"
+    if 3700 <= s <= 3799 or 3400 <= s <= 3569 or 1500 <= s <= 1799:
+        return "Defense & Industrials"
+    if s in (2833, 2834, 2835, 2836) or 8000 <= s <= 8099 or s in (3826, 3841, 3845):
+        return "Biotech & MedTech"
+    if 6000 <= s <= 6299 or 6300 <= s <= 6411:
+        return "Banks & Fintech"
+    if s == 6798:
+        return "REITs"
+    if s in (1311, 2911) or 1000 <= s <= 1499 or 4900 <= s <= 4991:
+        return "Energy"
+    if 5200 <= s <= 5999:
+        return "Retail & CPG"
+    if 2000 <= s <= 2199 or 2080 <= s <= 2090 or 3000 <= s <= 3199:
+        return "Consumer Goods"
+    return None
 
 
 def _client() -> httpx.AsyncClient:
@@ -88,7 +119,8 @@ async def get_company_filings(ticker: str, limit: int = 1) -> CompanyFilings:
         cik = entry["cik"]
         subs = await client.get(_SUBMISSIONS_URL.format(cik=cik))
         subs.raise_for_status()
-        recent = subs.json().get("filings", {}).get("recent", {})
+        subs_data = subs.json()
+        recent = subs_data.get("filings", {}).get("recent", {})
         forms = recent.get("form", [])
         accessions = recent.get("accessionNumber", [])
         documents = recent.get("primaryDocument", [])
@@ -112,7 +144,11 @@ async def get_company_filings(ticker: str, limit: int = 1) -> CompanyFilings:
                 "Try another ticker or upload the filing directly."
             )
 
-        return CompanyFilings(ticker=ticker, cik=cik, company_name=entry["title"], filings=filings)
+        try:
+            sic = int(subs_data.get("sic")) if subs_data.get("sic") else None
+        except (TypeError, ValueError):
+            sic = None
+        return CompanyFilings(ticker=ticker, cik=cik, company_name=entry["title"], filings=filings, sic=sic)
 
 
 async def download_filing(cik: int, filing: Filing) -> bytes:

@@ -74,8 +74,8 @@ export interface RiskIndicators {
 
 export interface TradeScore {
   total_score: number;
-  catalyst_trend_score: number;
-  quality_cash_score: number;
+  quality_score: number;
+  value_score?: number | null;
   risk_score: number;
   rating: string;
 }

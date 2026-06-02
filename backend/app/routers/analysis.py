@@ -139,6 +139,7 @@ async def upload_ticker(req: TickerRequest) -> dict:
     analysis_id = orchestrator.create_analysis(
         file_path, display, len(content), target.accession,
         cik=company.cik, period_end=target.report_date or None, ticker=company.ticker,
+        sic=company.sic,
     )
     return {**base, "analysis_id": analysis_id, "file_size": len(content),
             "status": AnalysisStatus.PENDING, "cached": False}

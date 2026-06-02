@@ -422,76 +422,98 @@ class AIAnalyzer:
         return fm
 
     def calculate_trade_score(self, analysis: Dict[str, Any]) -> Dict[str, Any]:
-        """Calculate a deterministic 0-100 trade score from the extracted analysis.
+        """Deterministic 0-100 score, Jitta-inspired: a wonderful business (quality)
+        at a fair price (value), net of risk.
 
-        Weighting: 40% catalysts & trends, 35% quality & cash, 25% risk.
+        Quality 0-50, Value 0-30 (only when a market price is available), Risk 0-20.
+        With no price, Quality+Risk are rescaled to 100.
         """
-        catalyst_score = 0.0  # out of 40
-        quality_score = 0.0   # out of 35
-        risk_score = 0.0      # out of 25
-
-        metrics = analysis.get("financial_metrics", {})
-        sector_metrics = analysis.get("sector_metrics", {})
+        m = analysis.get("financial_metrics", {})
         risks = analysis.get("risk_indicators", {})
-        catalysts = analysis.get("catalysts", [])
 
-        # --- Catalyst & trend score (40) ---
-        if sector_metrics.get("rpo") and metrics.get("organic_growth"):
-            if (sector_metrics.get("backlog_yoy") or 0) > (metrics.get("organic_growth") or 0):
-                catalyst_score += 8
-        if (metrics.get("gross_margin") or 0) > 0.4 and (metrics.get("operating_margin") or 0) > 0.15:
-            catalyst_score += 8
-        catalyst_score += min(len(catalysts) * 2, 8)
-        if (metrics.get("organic_growth") or 0) >= 0.10:
-            catalyst_score += 8
-        elif (metrics.get("organic_growth") or 0) >= 0.05:
-            catalyst_score += 4
-        if (metrics.get("shareholder_yield") or 0) >= 0.03:
-            catalyst_score += 8
+        def val(key: str) -> Optional[float]:
+            v = m.get(key)
+            return float(v) if isinstance(v, (int, float)) else None
 
-        # --- Quality & cash score (35) ---
-        if (metrics.get("fcf_to_ni") or 0) >= 0.90:
-            quality_score += 10
-        elif (metrics.get("fcf_to_ni") or 0) >= 0.70:
-            quality_score += 6
-        if 0 < (metrics.get("ccc") or 0) < 60:
-            quality_score += 7
-        if (metrics.get("sbc_pct_revenue") if metrics.get("sbc_pct_revenue") is not None else 1) <= 0.08 \
-                and (metrics.get("dilution_pct") if metrics.get("dilution_pct") is not None else 1) <= 0.02:
-            quality_score += 7
-        if (metrics.get("debt_to_ebitda") if metrics.get("debt_to_ebitda") is not None else 10) <= 2.0:
-            quality_score += 6
-        if (metrics.get("interest_coverage") or 0) >= 6.0:
-            quality_score += 5
+        def band(x: Optional[float], *tiers) -> float:
+            """tiers = (threshold, points) descending by quality; first hit wins."""
+            if x is None:
+                return 0.0
+            for thresh, pts in tiers:
+                if x >= thresh:
+                    return pts
+            return 0.0
 
-        # --- Risk score (25) ---
-        base_risk = 25
-        base_risk -= len(risks.get("red_flags", [])) * 3
+        # ---- Quality (0-50): the wonderful business ----
+        q = 0.0
+        q += band(val("gross_margin"), (0.5, 5), (0.35, 3), (0.2, 1))
+        q += band(val("operating_margin"), (0.25, 6), (0.15, 4), (0.08, 2))
+        q += band(val("fcf_to_ni"), (0.9, 8), (0.7, 5), (0.5, 2))
+        q += band(val("fcf_margin"), (0.15, 4), (0.08, 2))
+        nd, de = val("net_debt"), val("debt_to_ebitda")
+        if nd is not None and nd < 0:
+            q += 7  # net cash
+        elif de is not None:
+            q += 6 if de <= 1 else 4 if de <= 2 else 2 if de <= 3 else 0
+        q += band(val("interest_coverage"), (10, 5), (5, 3), (3, 1))
+        acc = val("accruals_ratio")
+        if acc is not None:
+            q += 4 if abs(acc) <= 0.05 else 2 if abs(acc) <= 0.1 else 0
+        dil = val("dilution_pct")
+        if dil is not None:
+            q += 3 if dil <= 0.01 else 2 if dil <= 0.02 else 0
+        ccc = val("ccc")
+        if ccc is not None:  # negative/low cash-conversion cycle is excellent (e.g. Apple)
+            q += 4 if ccc <= 0 else 3 if ccc <= 30 else 2 if ccc <= 60 else 1 if ccc <= 90 else 0
+        q += band(val("organic_growth"), (0.15, 4), (0.08, 3), (0.03, 1))
+        quality = min(q, 50.0)
+
+        # ---- Value (0-30): a fair price (skipped when no market price) ----
+        mcap, fcf = val("market_cap"), val("fcf")
+        value: Optional[float] = None
+        if mcap and mcap > 0:
+            v = 0.0
+            if fcf is not None:
+                v += band(fcf / mcap, (0.06, 9), (0.04, 6), (0.025, 3))
+            pe = val("pe_ratio")
+            if pe is not None and pe > 0:
+                v += 8 if pe <= 15 else 5 if pe <= 25 else 2 if pe <= 35 else 0
+            eve = val("ev_ebitda")
+            if eve is not None and eve > 0:
+                v += 7 if eve <= 12 else 4 if eve <= 18 else 2 if eve <= 25 else 0
+            v += band(val("shareholder_yield"), (0.04, 6), (0.02, 3), (0.0001, 1))
+            value = min(v, 30.0)
+
+        # ---- Risk (0-20): penalties ----
+        r = 20.0
+        r -= min(len(risks.get("red_flags", []) or []) * 4, 12)
         if risks.get("material_weakness"):
-            base_risk -= 5
+            r -= 6
         if risks.get("new_top_risks"):
-            base_risk -= 3
+            r -= 3
         if risks.get("customer_concentration"):
-            base_risk -= 3
-        if (risks.get("debt_maturity_24m") or 0) > 100:
-            base_risk -= 4
-        risk_score = max(base_risk, 0)
+            r -= 3
+        risk = max(r, 0.0)
 
-        total = catalyst_score + quality_score + risk_score
+        if value is None:
+            total = (quality + risk) / 70.0 * 100.0  # rescale quality+risk to 0-100
+        else:
+            total = quality + value + risk
 
-        if total >= 75 and catalyst_score >= 24:
+        # Strong Buy requires a genuinely high-quality business, not just a high total.
+        if total >= 78 and quality / 50.0 >= 0.7:
             rating = "Strong Buy"
-        elif total >= 60:
+        elif total >= 62:
             rating = "Buy"
-        elif total >= 45:
+        elif total >= 48:
             rating = "Hold"
         else:
             rating = "Avoid"
 
         return {
             "total_score": round(total, 1),
-            "catalyst_trend_score": round(catalyst_score, 1),
-            "quality_cash_score": round(quality_score, 1),
-            "risk_score": round(risk_score, 1),
+            "quality_score": round(quality, 1),
+            "value_score": round(value, 1) if value is not None else None,
+            "risk_score": round(risk, 1),
             "rating": rating,
         }

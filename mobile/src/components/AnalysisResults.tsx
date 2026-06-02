@@ -130,9 +130,9 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
             <Text style={styles.ratingCaption}>{verdictFor(score.rating)}</Text>
           </View>
         </View>
-        <ScoreBar label="CATALYST" value={score.catalyst_trend_score} max={40} />
-        <ScoreBar label="QUALITY" value={score.quality_cash_score} max={35} />
-        <ScoreBar label="RISK" value={score.risk_score} max={25} />
+        <ScoreBar label="QUALITY" value={score.quality_score} max={50} />
+        {score.value_score != null && <ScoreBar label="VALUE" value={score.value_score} max={30} />}
+        <ScoreBar label="RISK" value={score.risk_score} max={20} />
       </FadeInView>
 
       {/* Key takeaways */}

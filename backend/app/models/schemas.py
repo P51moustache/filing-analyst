@@ -28,9 +28,12 @@ class AnalysisRequest(BaseModel):
 
 class SectorType(str, Enum):
     SAAS = "SaaS"
+    TECH = "Technology"
     SEMIS = "Semiconductors & Hardware"
+    COMMS = "Communications & Media"
     DEFENSE = "Defense & Industrials"
     RETAIL = "Retail & CPG"
+    CONSUMER = "Consumer Goods"
     BIOTECH = "Biotech & MedTech"
     BANKS = "Banks & Fintech"
     ENERGY = "Energy"
@@ -146,10 +149,11 @@ class CatalystInfo(BaseModel):
 
 
 class TradeScore(BaseModel):
+    # Jitta-inspired: a wonderful business (quality) at a fair price (value), net of risk.
     total_score: float = Field(..., ge=0, le=100)
-    catalyst_trend_score: float = Field(..., ge=0, le=40)
-    quality_cash_score: float = Field(..., ge=0, le=35)
-    risk_score: float = Field(..., ge=0, le=25)
+    quality_score: float = Field(..., ge=0, le=50)
+    value_score: Optional[float] = Field(default=None, ge=0, le=30)  # None when no price
+    risk_score: float = Field(..., ge=0, le=20)
     rating: str  # "Strong Buy", "Buy", "Hold", "Avoid"
 
 

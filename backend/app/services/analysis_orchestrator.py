@@ -8,6 +8,7 @@ from app.services.report_generator import ReportGenerator
 from app.services.job_store import JobStore
 from app.services.xbrl_client import XBRLClient
 from app.services import quotes_client
+from app.services.edgar_client import sector_from_sic
 from app.models.schemas import AnalysisStatus, AnalysisResult
 
 
@@ -32,12 +33,13 @@ class AnalysisOrchestrator:
         cik: Optional[int] = None,
         period_end: Optional[str] = None,
         ticker: Optional[str] = None,
+        sic: Optional[int] = None,
     ) -> str:
         """
         Create a new analysis job
         Returns analysis_id
         """
-        return self.store.create(file_path, filename, file_size, filing_key, cik, period_end, ticker)
+        return self.store.create(file_path, filename, file_size, filing_key, cik, period_end, ticker, sic)
 
     def get_cached_result(self, filing_key: str) -> Optional[Dict]:
         """Return a cached analysis result for a filing key, or None."""
@@ -95,6 +97,11 @@ class AnalysisOrchestrator:
                 custom_prompt,
                 xbrl_financials,
             )
+
+            # Sector deterministically from the SEC SIC code (overrides the model's guess).
+            mapped_sector = sector_from_sic(job.get("sic"))
+            if mapped_sector:
+                analysis_result["sector"] = mapped_sector
 
             self._update_status(analysis_id, AnalysisStatus.PROCESSING, 70, "Calculating trade score...")
 
