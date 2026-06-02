@@ -59,6 +59,10 @@ export interface FinancialMetrics {
   debt_to_ebitda?: number;
   sbc_pct_revenue?: number;
   shareholder_yield?: number;
+  market_cap?: number;
+  pe_ratio?: number;
+  ev_ebitda?: number;
+  ev_sales?: number;
 }
 
 export interface RiskIndicators {

@@ -16,13 +16,20 @@ function formatPercent(value?: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-/** Money is stored in millions. Scale to $B above 1,000M, keep a sign for net cash. */
+/** Money is stored in millions. Scale to $T/$B above their thresholds; sign kept for net cash. */
 function formatCurrency(value?: number): string {
   if (value === undefined || value === null) return '—';
   const sign = value < 0 ? '−' : '';
   const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}T`;
   if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}B`;
   return `${sign}$${abs.toFixed(0)}M`;
+}
+
+/** Multiple, e.g. "40.2×". */
+function formatMultiple(value?: number): string {
+  if (value === undefined || value === null) return '—';
+  return `${value.toFixed(1)}×`;
 }
 
 function formatNumber(value: number | undefined, decimals = 1, suffix = ''): string {
@@ -159,6 +166,19 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
           <Metric label="SHAREHOLDER YIELD" value={formatPercent(m.shareholder_yield)} />
         </View>
       </FadeInView>
+
+      {/* Valuation (only when a price was available) */}
+      {m.market_cap != null && (
+        <FadeInView style={styles.card} delay={245}>
+          <CardHeader icon="dollar-sign" title="Valuation" />
+          <View style={styles.metricsGrid}>
+            <Metric label="MARKET CAP" value={formatCurrency(m.market_cap)} />
+            <Metric label="P / E" value={formatMultiple(m.pe_ratio)} />
+            <Metric label="EV / EBITDA" value={formatMultiple(m.ev_ebitda)} />
+            <Metric label="EV / SALES" value={formatMultiple(m.ev_sales)} />
+          </View>
+        </FadeInView>
+      )}
 
       {/* Red flags */}
       {risks.red_flags.length > 0 && (
