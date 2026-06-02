@@ -4,16 +4,18 @@ from typing import List
 
 class Settings(BaseSettings):
     """Application settings"""
-    anthropic_api_key: str
-    # Claude model used for analysis. Defaults to the current flagship; override via
-    # ANTHROPIC_MODEL to trade quality for cost (e.g. claude-sonnet-4-6, claude-haiku-4-5).
-    # Structured outputs require a current model (Opus 4.8 / Sonnet 4.6 / Haiku 4.5).
-    anthropic_model: str = "claude-opus-4-8"
-    # The Anthropic SDK auto-retries 429/5xx with exponential backoff up to this many times.
-    anthropic_max_retries: int = 4
-    # Token budget for the filing text sent to the model. If a filing exceeds this it is
-    # trimmed transparently (with a logged warning), never silently truncated.
-    max_input_tokens: int = 200000
+    # xAI (Grok) API. The API is OpenAI-compatible, so we talk to it with the OpenAI SDK.
+    xai_api_key: str
+    # Grok model used for analysis. grok-4.3 is the current flagship (strong reasoning /
+    # truth-seeking, Live Search), same per-token price as the grok-4.20 variants.
+    xai_model: str = "grok-4.3"
+    xai_base_url: str = "https://api.x.ai/v1"
+    # The SDK auto-retries 429/5xx with exponential backoff up to this many times.
+    max_retries: int = 4
+    # Token budget for the filing text sent to the model. Kept under Grok's 200k
+    # long-context threshold (where per-token price doubles) to control cost. If a
+    # filing exceeds this it is trimmed transparently (logged), never silently sliced.
+    max_input_tokens: int = 180000
     max_file_size: int = 20971520  # 20MB
     cors_origins: str = "http://localhost:3000"
     upload_dir: str = "./uploads"

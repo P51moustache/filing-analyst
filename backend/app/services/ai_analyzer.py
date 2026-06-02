@@ -1,15 +1,15 @@
-"""AI-powered 10-K analysis using the Claude API.
+"""AI-powered 10-K analysis using the xAI Grok API (OpenAI-compatible).
 
 Design notes:
   * Structured outputs - the model is forced to return a schema-valid object via
-    `messages.parse(output_format=...)`, so there is no brittle regex JSON scraping.
-  * Current, configurable model - defaults to the flagship, overridable per deploy.
+    the OpenAI SDK's `chat.completions.parse(response_format=...)`, so there is no
+    brittle regex JSON scraping.
+  * Current, configurable model - defaults to grok-4.3, overridable per deploy.
   * Resilience - the SDK retries 429/5xx with exponential backoff (`max_retries`).
-  * Prompt caching - the large, static analyst framework is sent once as a cached
-    system prefix; only the filing text varies between requests.
-  * Token budgeting - filings are counted and trimmed transparently (logged), never
-    silently sliced.
-  * Observability - token usage and an estimated cost are logged per request.
+  * Token budgeting - filings are trimmed to a char-equivalent of the token budget
+    transparently (logged), never silently sliced, and kept under Grok's long-context
+    threshold to avoid the 2x price tier.
+  * Observability - token usage is logged per request.
 
 The 0-100 trade score is computed deterministically in Python (`calculate_trade_score`),
 not by the model - the model only extracts facts from the filing.
@@ -18,21 +18,15 @@ not by the model - the model only extracts facts from the filing.
 import logging
 from typing import Any, Dict, Optional
 
-import anthropic
+import openai
 
 from app.config import settings
 from app.models.schemas import ExtractedAnalysis
 
 logger = logging.getLogger(__name__)
 
-# Input / output price per 1M tokens, for cost logging only. Unknown models -> no cost.
-_PRICING_PER_MTOK: Dict[str, tuple[float, float]] = {
-    "claude-opus-4-8": (5.0, 25.0),
-    "claude-opus-4-7": (5.0, 25.0),
-    "claude-opus-4-6": (5.0, 25.0),
-    "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-haiku-4-5": (1.0, 5.0),
-}
+# Rough chars-per-token for budgeting English/financial text without a tokenizer call.
+_CHARS_PER_TOKEN = 3.8
 
 # Static analyst framework. This never changes between filings, so it lives in the
 # system prompt and is marked for prompt caching. (It carries no company data and no
@@ -101,16 +95,18 @@ Rules: express all percentages as decimals (15% -> 0.15); all monetary values in
 
 
 class AIAnalyzer:
-    """AI-powered 10-K analysis using Claude with structured outputs."""
+    """AI-powered 10-K analysis using Grok with structured outputs."""
 
     def __init__(self) -> None:
-        # The SDK retries connection errors, 408/409/429, and 5xx with exponential
-        # backoff automatically; we just raise the ceiling.
-        self.client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key,
-            max_retries=settings.anthropic_max_retries,
+        # The OpenAI SDK retries connection errors, 408/409/429, and 5xx with
+        # exponential backoff automatically; we just raise the ceiling. Pointed at
+        # xAI's OpenAI-compatible endpoint.
+        self.client = openai.OpenAI(
+            api_key=settings.xai_api_key,
+            base_url=settings.xai_base_url,
+            max_retries=settings.max_retries,
         )
-        self.model = settings.anthropic_model
+        self.model = settings.xai_model
 
     def analyze_10k(
         self,
@@ -127,42 +123,38 @@ class AIAnalyzer:
         filing_content = self._enforce_token_budget(filing_content)
 
         try:
-            response = self.client.messages.parse(
+            response = self.client.beta.chat.completions.parse(
                 model=self.model,
                 max_tokens=16000,
-                system=[
-                    {
-                        "type": "text",
-                        "text": ANALYST_FRAMEWORK,
-                        # Cache the static framework prefix. It is reused verbatim on
-                        # every filing, so repeat analyses within the cache TTL pay
-                        # ~0.1x for this prefix instead of full price. (Caching only
-                        # engages once the prefix exceeds the model's minimum.)
-                        "cache_control": {"type": "ephemeral"},
-                    }
+                messages=[
+                    {"role": "system", "content": ANALYST_FRAMEWORK},
+                    {"role": "user", "content": filing_content},
                 ],
-                messages=[{"role": "user", "content": filing_content}],
-                output_format=ExtractedAnalysis,
+                response_format=ExtractedAnalysis,
             )
-        except anthropic.APIStatusError as exc:
+        except openai.APIStatusError as exc:
             logger.error(
-                "Claude API error (status=%s, request_id=%s): %s",
+                "xAI API error (status=%s, request_id=%s): %s",
                 getattr(exc, "status_code", "?"),
                 getattr(exc, "request_id", "?"),
                 exc,
             )
             raise RuntimeError(f"AI analysis failed: {exc}") from exc
-        except anthropic.APIConnectionError as exc:
-            logger.error("Claude API connection error: %s", exc)
-            raise RuntimeError("AI analysis failed: could not reach the Claude API") from exc
+        except openai.APIConnectionError as exc:
+            logger.error("xAI API connection error: %s", exc)
+            raise RuntimeError("AI analysis failed: could not reach the xAI API") from exc
 
         self._log_usage(response)
 
-        extracted: Optional[ExtractedAnalysis] = response.parsed_output
+        message = response.choices[0].message
+        if getattr(message, "refusal", None):
+            logger.error("Grok refused the analysis: %s", message.refusal)
+            raise RuntimeError("AI analysis was refused by the model")
+
+        extracted: Optional[ExtractedAnalysis] = message.parsed
         if extracted is None:
-            # A refusal (stop_reason == "refusal") or a schema-validation miss.
-            stop_reason = getattr(response, "stop_reason", None)
-            logger.error("Claude returned no parseable analysis (stop_reason=%s)", stop_reason)
+            finish = response.choices[0].finish_reason
+            logger.error("Grok returned no parseable analysis (finish_reason=%s)", finish)
             raise RuntimeError("AI analysis returned no parseable result")
 
         return self._to_analysis_dict(extracted, metadata)
@@ -220,47 +212,36 @@ class AIAnalyzer:
         return "".join(body_parts)
 
     def _enforce_token_budget(self, content: str) -> str:
-        """Trim the filing to the configured token budget, transparently.
+        """Trim the filing to a char-equivalent of the token budget, transparently.
 
-        Uses the Token Counting API so the cap is real tokens, not a magic char slice;
-        logs exactly how much was dropped so a truncated run is never silent.
+        Without a local tokenizer we approximate tokens via a chars-per-token ratio.
+        Logs exactly how much was dropped so a truncated run is never silent.
         """
-        budget = settings.max_input_tokens
-        try:
-            counted = self.client.messages.count_tokens(
-                model=self.model,
-                system=ANALYST_FRAMEWORK,
-                messages=[{"role": "user", "content": content}],
-            ).input_tokens
-        except Exception as exc:  # counting is best-effort; never block analysis on it
-            logger.warning("Token counting unavailable (%s); sending filing as-is", exc)
+        budget_chars = int(settings.max_input_tokens * _CHARS_PER_TOKEN)
+        if len(content) <= budget_chars:
+            logger.info("Filing fits the budget (~%d chars <= ~%d)", len(content), budget_chars)
             return content
 
-        if counted <= budget:
-            logger.info("Filing fits the token budget (%d <= %d tokens)", counted, budget)
-            return content
-
-        ratio = budget / counted
-        keep = max(1, int(len(content) * ratio * 0.97))  # 3% headroom for the framework
+        keep = max(1, int(budget_chars * 0.97))  # 3% headroom for the framework + output
         logger.warning(
-            "Filing is ~%d tokens, over the %d-token budget; trimming to ~%d chars "
-            "(%.0f%% kept). Raise MAX_INPUT_TOKENS to analyze the full filing.",
-            counted, budget, keep, ratio * 100,
+            "Filing is ~%d chars, over the ~%d-char budget; trimming to ~%d "
+            "(%.0f%% kept). Raise MAX_INPUT_TOKENS to analyze more of the filing.",
+            len(content), budget_chars, keep, (keep / len(content)) * 100,
         )
         return content[:keep] + "\n\n[NOTE: filing truncated to fit the model context budget.]"
 
     def _log_usage(self, response: Any) -> None:
-        """Log token usage and an estimated cost for the request."""
+        """Log token usage for the request."""
         usage = getattr(response, "usage", None)
         if usage is None:
             return
-        in_rate, out_rate = _PRICING_PER_MTOK.get(self.model, (0.0, 0.0))
-        cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-        cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
-        est_cost = (usage.input_tokens * in_rate + usage.output_tokens * out_rate) / 1_000_000
+        cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
         logger.info(
-            "Claude usage: model=%s input=%d output=%d cache_read=%d cache_write=%d est_cost=$%.4f",
-            self.model, usage.input_tokens, usage.output_tokens, cache_read, cache_write, est_cost,
+            "Grok usage: model=%s prompt=%d completion=%d cached=%d",
+            self.model,
+            getattr(usage, "prompt_tokens", 0),
+            getattr(usage, "completion_tokens", 0),
+            cached,
         )
 
     def _to_analysis_dict(

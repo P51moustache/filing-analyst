@@ -28,11 +28,11 @@ class AnalysisRequest(BaseModel):
 
 class SectorType(str, Enum):
     SAAS = "SaaS"
-    SEMIS = "Semiconductors/Hardware"
-    DEFENSE = "Defense/Industrials"
-    RETAIL = "Retail/CPG"
-    BIOTECH = "Biotech/MedTech"
-    BANKS = "Banks/Fintech"
+    SEMIS = "Semiconductors & Hardware"
+    DEFENSE = "Defense & Industrials"
+    RETAIL = "Retail & CPG"
+    BIOTECH = "Biotech & MedTech"
+    BANKS = "Banks & Fintech"
     ENERGY = "Energy"
     REITS = "REITs"
     OTHER = "Other"
