@@ -1,9 +1,11 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Form
 from fastapi.responses import FileResponse
 from typing import Optional
+from pydantic import BaseModel
 import os
 import uuid
 import aiofiles
+import httpx
 
 from app.config import settings
 from app.models.schemas import (
@@ -12,6 +14,11 @@ from app.models.schemas import (
     AnalysisStatus
 )
 from app.services.analysis_orchestrator import AnalysisOrchestrator
+from app.services import edgar_client
+
+
+class TickerRequest(BaseModel):
+    ticker: str
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 
@@ -68,6 +75,44 @@ async def upload_10k(file: UploadFile = File(...)) -> UploadResponse:
         file_size=file_size,
         status=AnalysisStatus.PENDING
     )
+
+
+@router.post("/upload-ticker")
+async def upload_ticker(req: TickerRequest) -> dict:
+    """
+    Fetch a company's most recent 10-K from SEC EDGAR by ticker, then hand it to
+    the same analysis pipeline as an uploaded file. Returns an analysis_id plus
+    the resolved company metadata for the client's watchlist.
+    """
+    try:
+        filing = await edgar_client.fetch_latest_10k(req.ticker)
+    except edgar_client.EdgarError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="SEC EDGAR is unavailable right now. Please try again shortly.",
+        )
+
+    # EDGAR primary documents are HTML; persist as .html so the HTML parser runs.
+    ext = ".txt" if filing.primary_document.lower().endswith(".txt") else ".html"
+    safe_name = f"{uuid.uuid4().hex}{ext}"
+    file_path = os.path.join(settings.upload_dir, safe_name)
+    async with aiofiles.open(file_path, "wb") as out_file:
+        await out_file.write(filing.content)
+
+    display = f"{filing.ticker} 10-K ({filing.filing_date})"
+    analysis_id = orchestrator.create_analysis(file_path, display, len(filing.content))
+
+    return {
+        "analysis_id": analysis_id,
+        "filename": display,
+        "file_size": len(filing.content),
+        "status": AnalysisStatus.PENDING,
+        "ticker": filing.ticker,
+        "company_name": filing.company_name,
+        "filing_date": filing.filing_date,
+    }
 
 
 @router.post("/analyze")
