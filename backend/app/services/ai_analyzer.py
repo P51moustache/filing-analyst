@@ -91,7 +91,9 @@ ANALYST_FRAMEWORK = """You are an expert financial analyst specializing in SEC 1
     - Energy: hedge-book tenor, LOE/BOE, decline rates.
     - REITs: same-store NOI, lease expiries, debt ladder, AFFO payout ratio.
 
-Rules: express all percentages as decimals (15% -> 0.15); all monetary values in millions; use null for anything not determinable from the filing; perform calculations accurately; explain every red flag clearly. Write `ai_insights` as a concise narrative for a swing trader and `key_takeaways` as the 5-7 most important points."""
+RAW LINE ITEMS - ALWAYS EXTRACT (so ratios can be derived): from the actual financial statements, extract these stated figures into their fields whenever present, even if you cannot compute the ratios yourself: revenue, COGS (or cost of sales), accounts receivable, inventory, accounts payable, total debt (short + long term), cash & short-term investments, operating income (EBIT), depreciation & amortization, interest expense, net income, cash from operations, capital expenditures, total assets, and diluted & basic shares outstanding. These are usually stated plainly in the income statement, balance sheet, and cash-flow statement - extract them rather than leaving them null. Working-capital and leverage ratios are derived from them downstream.
+
+Rules: express all percentages as decimals (15% -> 0.15); all monetary values in millions; use null only when a figure is genuinely absent from the filing; perform calculations accurately; explain every red flag clearly. Write `ai_insights` as a concise narrative for a swing trader and `key_takeaways` as the 5-7 most important points."""
 
 
 class AIAnalyzer:
@@ -271,7 +273,7 @@ class AIAnalyzer:
             "company_name": extracted.company_name or metadata.get("company_name") or "Unknown",
             "fiscal_year": fiscal_year,
             "sector": extracted.sector.value,
-            "financial_metrics": extracted.financial_metrics.model_dump(),
+            "financial_metrics": self._derive_metrics(extracted.financial_metrics.model_dump()),
             "sector_metrics": extracted.sector_metrics.model_dump(),
             "risk_indicators": extracted.risk_indicators.model_dump(),
             "catalysts": list(extracted.catalysts),
@@ -281,6 +283,71 @@ class AIAnalyzer:
             "ai_insights": extracted.ai_insights,
             "key_takeaways": list(extracted.key_takeaways),
         }
+
+    @staticmethod
+    def _derive_metrics(fm: Dict[str, Any]) -> Dict[str, Any]:
+        """Fill derived ratios from raw line items when the model left them null.
+
+        Computing these in Python (rather than trusting the model's arithmetic)
+        keeps them accurate and consistent. Model-provided values are preserved.
+        """
+        def g(k: str) -> Optional[float]:
+            v = fm.get(k)
+            return float(v) if isinstance(v, (int, float)) else None
+
+        rev, gm = g("revenue"), g("gross_margin")
+        ni, ebit = g("net_income"), g("operating_income")
+        cogs = g("cogs")
+        if cogs is None and rev is not None and gm is not None:
+            cogs = round(rev * (1 - gm), 1)
+            fm["cogs"] = cogs
+
+        # Working capital
+        ar, inv, ap = g("accounts_receivable"), g("inventory"), g("accounts_payable")
+        if fm.get("dso") is None and ar is not None and rev:
+            fm["dso"] = round(ar * 365 / rev, 1)
+        if fm.get("dio") is None and inv is not None and cogs:
+            fm["dio"] = round(inv * 365 / cogs, 1)
+        if fm.get("dpo") is None and ap is not None and cogs:
+            fm["dpo"] = round(ap * 365 / cogs, 1)
+        if fm.get("ccc") is None and all(g(k) is not None for k in ("dso", "dio", "dpo")):
+            fm["ccc"] = round(g("dso") + g("dio") - g("dpo"), 1)
+
+        # Cash flow: FCF = CFO - capex (capex is reported positive)
+        cfo, capex = g("cash_from_operations"), g("capex")
+        if fm.get("fcf") is None and cfo is not None and capex is not None:
+            fm["fcf"] = round(cfo - abs(capex), 1)
+        fcf = g("fcf")
+        if fm.get("fcf_margin") is None and fcf is not None and rev:
+            fm["fcf_margin"] = round(fcf / rev, 3)
+        if fm.get("fcf_to_ni") is None and fcf is not None and ni:
+            fm["fcf_to_ni"] = round(fcf / ni, 3)
+
+        # EBITDA = EBIT + D&A when not stated
+        ebitda = g("ebitda")
+        da = g("depreciation_amortization")
+        if ebitda is None and ebit is not None and da is not None:
+            ebitda = round(ebit + da, 1)
+            fm["ebitda"] = ebitda
+
+        # Leverage
+        debt, cash = g("total_debt"), g("cash_and_investments")
+        if fm.get("net_debt") is None and debt is not None and cash is not None:
+            fm["net_debt"] = round(debt - cash, 1)
+        if fm.get("debt_to_ebitda") is None and debt is not None and ebitda and ebitda > 0:
+            fm["debt_to_ebitda"] = round(debt / ebitda, 2)
+        interest = g("interest_expense")
+        if fm.get("interest_coverage") is None and ebit is not None and interest and interest > 0:
+            fm["interest_coverage"] = round(ebit / interest, 1)
+
+        sd, sb = g("shares_diluted"), g("shares_basic")
+        if fm.get("dilution_pct") is None and sd is not None and sb and sb > 0:
+            fm["dilution_pct"] = round((sd - sb) / sb, 4)
+        ni, cfo, ta = g("net_income"), g("cash_from_operations"), g("total_assets")
+        if fm.get("accruals_ratio") is None and ni is not None and cfo is not None and ta and ta > 0:
+            fm["accruals_ratio"] = round((ni - cfo) / ta, 4)
+
+        return fm
 
     def calculate_trade_score(self, analysis: Dict[str, Any]) -> Dict[str, Any]:
         """Calculate a deterministic 0-100 trade score from the extracted analysis.

@@ -81,6 +81,25 @@ class FinancialMetrics(BaseModel):
     deferred_revenue_yoy: Optional[float] = None
     accruals_ratio: Optional[float] = None
 
+    # Raw line items (all in $M unless noted). The model extracts these stated
+    # figures; the ratios above are derived from them deterministically in code
+    # when the model leaves them null. Extract from the actual financial statements.
+    cogs: Optional[float] = None
+    accounts_receivable: Optional[float] = None
+    inventory: Optional[float] = None
+    accounts_payable: Optional[float] = None
+    total_debt: Optional[float] = None
+    cash_and_investments: Optional[float] = None
+    ebitda: Optional[float] = None
+    operating_income: Optional[float] = None
+    depreciation_amortization: Optional[float] = None
+    interest_expense: Optional[float] = None
+    net_income: Optional[float] = None
+    cash_from_operations: Optional[float] = None
+    total_assets: Optional[float] = None
+    shares_diluted: Optional[float] = None  # in thousands, as reported
+    shares_basic: Optional[float] = None
+
 
 class SectorSpecificMetrics(BaseModel):
     # SaaS
