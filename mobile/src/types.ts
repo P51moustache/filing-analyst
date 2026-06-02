@@ -15,6 +15,12 @@ export interface UploadResponse {
   status: AnalysisStatus;
 }
 
+export interface TickerFetchResponse extends UploadResponse {
+  ticker: string;
+  company_name: string;
+  filing_date: string;
+}
+
 export interface FinancialMetrics {
   revenue?: number;
   organic_growth?: number;

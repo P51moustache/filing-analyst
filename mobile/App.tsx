@@ -6,6 +6,7 @@ import { Feather } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -22,45 +23,62 @@ import {
 
 import AnalysisResults from './src/components/AnalysisResults';
 import ProgressBar from './src/components/ProgressBar';
+import WatchlistCard from './src/components/WatchlistCard';
 import {
   API_BASE_URL,
+  fetchByTicker,
   getStatus,
   reportUrl,
   startAnalysis,
   uploadFiling,
 } from './src/api';
 import {
+  AnalysisResult,
   AnalysisStatus,
   AnalysisStatusResponse,
   PickedFile,
 } from './src/types';
+import {
+  WatchlistEntry,
+  loadWatchlist,
+  removeEntry,
+  upsertEntry,
+} from './src/watchlist';
 import { colors, radius, space, tabular, type } from './src/theme';
 
 const ACCEPTED_TYPES = ['application/pdf', 'text/html', 'text/plain'];
 const POLL_INTERVAL_MS = 2000;
 const MAX_CONSECUTIVE_ERRORS = 3;
+const SUGGESTED = ['AAPL', 'NVDA', 'MSFT', 'AMZN'];
+
+type Screen = 'home' | 'analyzing' | 'results';
 
 function AppInner() {
   const insets = useSafeAreaInsets();
-  const [file, setFile] = useState<PickedFile | null>(null);
-  const [customPrompt, setCustomPrompt] = useState('');
+  const [screen, setScreen] = useState<Screen>('home');
+  const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
+  const [ticker, setTicker] = useState('');
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [status, setStatus] = useState<AnalysisStatusResponse | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
+  const [busy, setBusy] = useState(false); // fetching from EDGAR / uploading
   const [error, setError] = useState<string | null>(null);
-  // Avoid a state update after the screen is reset/unmounted mid-poll.
+  const [activeResult, setActiveResult] = useState<AnalysisResult | null>(null);
+  const [isCached, setIsCached] = useState(false);
+
   const cancelled = useRef(false);
+  const metaRef = useRef<{ ticker?: string; filingDate?: string }>({});
+  const savedRef = useRef<string | null>(null);
 
   useEffect(() => {
+    loadWatchlist().then(setWatchlist);
     return () => {
       cancelled.current = true;
     };
   }, []);
 
-  // Poll for status once an analysis is running, tolerating transient failures.
+  // Poll status while an analysis is running, tolerating transient failures.
   useEffect(() => {
     if (!analysisId) return;
-
     let consecutiveErrors = 0;
     const interval = setInterval(async () => {
       try {
@@ -82,57 +100,131 @@ function AppInner() {
         }
       }
     }, POLL_INTERVAL_MS);
-
     return () => clearInterval(interval);
   }, [analysisId]);
 
-  const isAnalyzing =
-    status?.status === AnalysisStatus.PROCESSING ||
-    status?.status === AnalysisStatus.PENDING ||
-    (!!analysisId && !status);
-  const isDone = status?.status === AnalysisStatus.COMPLETED && !!status.result;
-  const isFailed = status?.status === AnalysisStatus.FAILED || (!analysisId && !!error);
-
-  // Fire a single haptic when the analysis resolves.
+  // React to terminal status: save to watchlist + navigate, or buzz on failure.
   useEffect(() => {
-    if (status?.status === AnalysisStatus.COMPLETED) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } else if (status?.status === AnalysisStatus.FAILED) {
+    if (!status) return;
+    if (status.status === AnalysisStatus.COMPLETED && status.result) {
+      const r = status.result;
+      if (savedRef.current !== analysisId) {
+        savedRef.current = analysisId;
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        const entry: WatchlistEntry = {
+          ticker: r.ticker,
+          companyName: r.company_name,
+          sector: r.sector,
+          score: r.trade_score.total_score,
+          rating: r.trade_score.rating,
+          filingDate: metaRef.current.filingDate,
+          analyzedAt: Date.now(),
+          result: r,
+        };
+        upsertEntry(entry).then(setWatchlist);
+      }
+      setActiveResult(r);
+      setIsCached(false);
+      setScreen('results');
+    } else if (status.status === AnalysisStatus.FAILED) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     }
-  }, [status?.status]);
+  }, [status, analysisId]);
 
-  const pickFile = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
+  const beginAnalysis = (id: string) => {
+    cancelled.current = false;
+    savedRef.current = null;
+    setAnalysisId(id);
+    setStatus(null);
+    setActiveResult(null);
+    setIsCached(false);
+    setScreen('analyzing');
+  };
+
+  const analyzeTicker = async (raw: string) => {
+    const t = raw.trim().toUpperCase();
+    if (!t || busy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    setScreen('analyzing');
+    metaRef.current = { ticker: t };
+    try {
+      const fetched = await fetchByTicker(t);
+      metaRef.current = { ticker: fetched.ticker, filingDate: fetched.filing_date };
+      await startAnalysis(fetched.analysis_id);
+      beginAnalysis(fetched.analysis_id);
+      setTicker('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not fetch that filing');
+      setScreen('home');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const analyzeFile = async () => {
+    if (busy) return;
+    const picked = await DocumentPicker.getDocumentAsync({
       type: ACCEPTED_TYPES,
       copyToCacheDirectory: true,
     });
-    if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    Haptics.selectionAsync();
-    setFile({
+    if (picked.canceled || picked.assets.length === 0) return;
+    const asset = picked.assets[0];
+    const file: PickedFile = {
       uri: asset.uri,
       name: asset.name,
       mimeType: asset.mimeType ?? 'application/octet-stream',
-    });
+    };
+    Haptics.selectionAsync();
+    setBusy(true);
     setError(null);
-  };
-
-  const analyze = async () => {
-    if (!file) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setIsUploading(true);
-    setError(null);
+    setStatus(null);
+    setScreen('analyzing');
+    metaRef.current = {};
     try {
       const uploaded = await uploadFiling(file);
-      await startAnalysis(uploaded.analysis_id, customPrompt.trim() || undefined);
-      cancelled.current = false;
-      setAnalysisId(uploaded.analysis_id);
+      await startAnalysis(uploaded.analysis_id);
+      beginAnalysis(uploaded.analysis_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
+      setScreen('home');
     } finally {
-      setIsUploading(false);
+      setBusy(false);
     }
+  };
+
+  const openEntry = (entry: WatchlistEntry) => {
+    Haptics.selectionAsync();
+    cancelled.current = true;
+    setAnalysisId(null);
+    setStatus(null);
+    setActiveResult(entry.result);
+    setIsCached(true);
+    setError(null);
+    setScreen('results');
+  };
+
+  const removeFromWatchlist = (entry: WatchlistEntry) => {
+    Alert.alert(`Remove ${entry.ticker}?`, `${entry.companyName} will be removed from your watchlist.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => removeEntry(entry.ticker).then(setWatchlist),
+      },
+    ]);
+  };
+
+  const goHome = () => {
+    cancelled.current = true;
+    setScreen('home');
+    setAnalysisId(null);
+    setStatus(null);
+    setActiveResult(null);
+    setError(null);
+    setIsCached(false);
   };
 
   const openReport = () => {
@@ -142,15 +234,8 @@ function AppInner() {
     }
   };
 
-  const reset = () => {
-    Haptics.selectionAsync();
-    cancelled.current = true;
-    setFile(null);
-    setCustomPrompt('');
-    setAnalysisId(null);
-    setStatus(null);
-    setError(null);
-  };
+  const isFailed = status?.status === AnalysisStatus.FAILED;
+  const sorted = [...watchlist].sort((a, b) => b.score - a.score);
 
   return (
     <KeyboardAvoidingView
@@ -159,10 +244,23 @@ function AppInner() {
     >
       <StatusBar style="light" />
 
-      {/* Header */}
       <View style={[styles.header, { paddingTop: insets.top + space.md }]}>
-        <Text style={styles.wordmark}>FILING ANALYST</Text>
-        <Text style={styles.tagline}>10-K INTELLIGENCE</Text>
+        {screen !== 'home' ? (
+          <Pressable
+            onPress={goHome}
+            style={({ pressed }) => [styles.backRow, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Back to watchlist"
+          >
+            <Feather name="chevron-left" size={20} color={colors.accent} />
+            <Text style={styles.backText}>Watchlist</Text>
+          </Pressable>
+        ) : (
+          <>
+            <Text style={styles.wordmark}>FILING ANALYST</Text>
+            <Text style={styles.tagline}>10-K INTELLIGENCE</Text>
+          </>
+        )}
       </View>
 
       <ScrollView
@@ -170,92 +268,65 @@ function AppInner() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {!API_BASE_URL && (
+        {!API_BASE_URL && screen === 'home' && (
           <View style={styles.banner}>
             <Feather name="alert-circle" size={16} color={colors.warn} />
             <Text style={styles.bannerText}>
-              Couldn't detect the backend host. Set EXPO_PUBLIC_API_URL to your
-              machine's address, e.g. http://192.168.1.20:8000
+              Couldn't detect the backend host. Set EXPO_PUBLIC_API_URL to your server address.
             </Text>
           </View>
         )}
 
-        {/* Upload */}
-        {!analysisId && !isFailed && (
+        {/* HOME */}
+        {screen === 'home' && (
           <View>
-            <Pressable
-              style={({ pressed }) => [
-                styles.dropzone,
-                file && styles.dropzoneFilled,
-                pressed && styles.pressed,
-              ]}
-              onPress={pickFile}
-              disabled={isUploading}
-              accessibilityRole="button"
-              accessibilityLabel={
-                file ? `Selected ${file.name}. Tap to choose a different file.` : 'Choose a 10-K file'
-              }
-            >
-              <View style={[styles.dropIconWrap, file && styles.dropIconWrapFilled]}>
-                <Feather
-                  name={file ? 'file-text' : 'upload'}
-                  size={22}
-                  color={file ? colors.accent : colors.textDim}
+            <Text style={styles.label}>Analyze a company</Text>
+            <View style={styles.searchRow}>
+              <View style={styles.searchInputWrap}>
+                <Feather name="search" size={16} color={colors.textFaint} />
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="Ticker — e.g. AAPL"
+                  placeholderTextColor={colors.textFaint}
+                  selectionColor={colors.accent}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  returnKeyType="search"
+                  maxLength={6}
+                  value={ticker}
+                  editable={!busy}
+                  onChangeText={setTicker}
+                  onSubmitEditing={() => analyzeTicker(ticker)}
                 />
               </View>
-              {file ? (
-                <>
-                  <Text style={styles.fileName} numberOfLines={1}>
-                    {file.name}
-                  </Text>
-                  <Text style={styles.dropHint}>Tap to choose a different file</Text>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.dropTitle}>Drop a 10-K filing</Text>
-                  <Text style={styles.dropHint}>PDF · HTML · TXT</Text>
-                </>
-              )}
-            </Pressable>
-
-            <Text style={styles.label}>Focus · optional</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. semiconductor capacity and export controls"
-              placeholderTextColor={colors.textFaint}
-              selectionColor={colors.accent}
-              value={customPrompt}
-              onChangeText={setCustomPrompt}
-              editable={!isUploading}
-              multiline
-            />
+              <Pressable
+                style={({ pressed }) => [
+                  styles.goBtn,
+                  (!ticker.trim() || busy) && styles.goBtnDisabled,
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => analyzeTicker(ticker)}
+                disabled={!ticker.trim() || busy}
+                accessibilityRole="button"
+                accessibilityLabel="Analyze ticker"
+              >
+                <Feather
+                  name="arrow-right"
+                  size={20}
+                  color={ticker.trim() && !busy ? colors.accentInk : colors.textFaint}
+                />
+              </Pressable>
+            </View>
 
             <Pressable
-              style={({ pressed }) => [
-                styles.primaryBtn,
-                (!file || isUploading) && styles.btnDisabled,
-                pressed && styles.pressed,
-              ]}
-              onPress={analyze}
-              disabled={!file || isUploading}
+              onPress={analyzeFile}
+              disabled={busy}
+              style={({ pressed }) => [styles.uploadLink, pressed && styles.pressed]}
               accessibilityRole="button"
-              accessibilityLabel="Analyze 10-K"
-              accessibilityState={{ disabled: !file || isUploading, busy: isUploading }}
+              accessibilityLabel="Upload a filing instead"
             >
-              {isUploading ? (
-                <ActivityIndicator color={colors.accentInk} />
-              ) : (
-                <>
-                  <Feather
-                    name="zap"
-                    size={17}
-                    color={file ? colors.accentInk : colors.textFaint}
-                  />
-                  <Text style={[styles.primaryBtnText, !file && styles.primaryBtnTextDisabled]}>
-                    Analyze 10-K
-                  </Text>
-                </>
-              )}
+              <Feather name="upload" size={14} color={colors.textDim} />
+              <Text style={styles.uploadLinkText}>or upload a filing (PDF · HTML · TXT)</Text>
             </Pressable>
 
             {!!error && (
@@ -264,49 +335,69 @@ function AppInner() {
                 <Text style={styles.errorText}>{error}</Text>
               </View>
             )}
+
+            {/* Watchlist */}
+            {sorted.length > 0 ? (
+              <View style={styles.section}>
+                <Text style={styles.label}>Watchlist · {sorted.length}</Text>
+                {sorted.map((entry) => (
+                  <WatchlistCard
+                    key={entry.ticker}
+                    entry={entry}
+                    onPress={() => openEntry(entry)}
+                    onLongPress={() => removeFromWatchlist(entry)}
+                  />
+                ))}
+                <Text style={styles.hint}>Tap to revisit · long-press to remove</Text>
+              </View>
+            ) : (
+              <View style={styles.empty}>
+                <View style={styles.emptyIcon}>
+                  <Feather name="bar-chart-2" size={24} color={colors.accent} />
+                </View>
+                <Text style={styles.emptyTitle}>Build your watchlist</Text>
+                <Text style={styles.emptyMsg}>
+                  Analyze a company and it's saved here with its trade score. Tap one to start:
+                </Text>
+                <View style={styles.chips}>
+                  {SUGGESTED.map((sym) => (
+                    <Pressable
+                      key={sym}
+                      onPress={() => analyzeTicker(sym)}
+                      disabled={busy}
+                      style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Analyze ${sym}`}
+                    >
+                      <Text style={styles.chipText}>{sym}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
           </View>
         )}
 
-        {/* Analyzing */}
-        {isAnalyzing && (
+        {/* ANALYZING / FAILED */}
+        {screen === 'analyzing' && !isFailed && (
           <View style={styles.analyzingCard}>
             <View style={styles.analyzingTop}>
               <ActivityIndicator color={colors.accent} />
-              <Text style={styles.analyzingTitle}>Analyzing 10-K</Text>
+              <Text style={styles.analyzingTitle}>
+                {metaRef.current.ticker ? `Analyzing ${metaRef.current.ticker}` : 'Analyzing 10-K'}
+              </Text>
             </View>
-            <Text style={styles.analyzingPct}>{status?.progress ?? 0}%</Text>
-            <ProgressBar progress={status?.progress ?? 0} />
-            <Text style={styles.analyzingMsg}>{status?.message ?? 'Starting up'}</Text>
+            <Text style={styles.analyzingPct}>{analysisId ? `${status?.progress ?? 0}%` : '···'}</Text>
+            <ProgressBar progress={analysisId ? status?.progress ?? 0 : 6} />
+            <Text style={styles.analyzingMsg}>
+              {analysisId
+                ? status?.message ?? 'Starting up'
+                : 'Fetching the latest 10-K from SEC EDGAR…'}
+            </Text>
           </View>
         )}
 
-        {/* Results */}
-        {isDone && status?.result && (
-          <View>
-            <AnalysisResults result={status.result} />
-            <Pressable
-              style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-              onPress={openReport}
-              accessibilityRole="button"
-              accessibilityLabel="Open Excel report"
-            >
-              <Feather name="download" size={17} color={colors.accentInk} />
-              <Text style={styles.primaryBtnText}>Open Excel Report</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-              onPress={reset}
-              accessibilityRole="button"
-              accessibilityLabel="Analyze another 10-K"
-            >
-              <Feather name="arrow-left" size={16} color={colors.accent} />
-              <Text style={styles.secondaryBtnText}>Analyze another 10-K</Text>
-            </Pressable>
-          </View>
-        )}
-
-        {/* Failure */}
-        {isFailed && (
+        {screen === 'analyzing' && isFailed && (
           <View style={styles.centered}>
             <View style={styles.failIconWrap}>
               <Feather name="alert-triangle" size={26} color={colors.danger} />
@@ -315,12 +406,49 @@ function AppInner() {
             <Text style={styles.failMsg}>{status?.error ?? error ?? 'Unknown error'}</Text>
             <Pressable
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-              onPress={reset}
+              onPress={goHome}
               accessibilityRole="button"
-              accessibilityLabel="Try again"
+              accessibilityLabel="Back to watchlist"
             >
-              <Feather name="rotate-ccw" size={16} color={colors.accent} />
-              <Text style={styles.secondaryBtnText}>Try again</Text>
+              <Feather name="arrow-left" size={16} color={colors.accent} />
+              <Text style={styles.secondaryBtnText}>Back to watchlist</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {/* RESULTS */}
+        {screen === 'results' && activeResult && (
+          <View>
+            <AnalysisResults result={activeResult} />
+            {isCached ? (
+              <Pressable
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                onPress={() => analyzeTicker(activeResult.ticker)}
+                accessibilityRole="button"
+                accessibilityLabel="Re-analyze with the latest filing"
+              >
+                <Feather name="refresh-cw" size={16} color={colors.accentInk} />
+                <Text style={styles.primaryBtnText}>Re-analyze latest filing</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                onPress={openReport}
+                accessibilityRole="button"
+                accessibilityLabel="Open Excel report"
+              >
+                <Feather name="download" size={17} color={colors.accentInk} />
+                <Text style={styles.primaryBtnText}>Open Excel Report</Text>
+              </Pressable>
+            )}
+            <Pressable
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+              onPress={goHome}
+              accessibilityRole="button"
+              accessibilityLabel="Back to watchlist"
+            >
+              <Feather name="arrow-left" size={16} color={colors.accent} />
+              <Text style={styles.secondaryBtnText}>Back to watchlist</Text>
             </Pressable>
           </View>
         )}
@@ -346,11 +474,9 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   wordmark: type.wordmark,
-  tagline: {
-    ...type.caps,
-    color: colors.accent,
-    marginTop: 3,
-  },
+  tagline: { ...type.caps, color: colors.accent, marginTop: 3 },
+  backRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  backText: { color: colors.accent, fontSize: 16, fontWeight: '600' },
   scroll: { padding: space.lg },
 
   banner: {
@@ -365,50 +491,74 @@ const styles = StyleSheet.create({
   },
   bannerText: { flex: 1, color: colors.warn, fontSize: 13, lineHeight: 19 },
 
-  dropzone: {
+  label: { ...type.caps, marginBottom: space.sm },
+  searchRow: { flexDirection: 'row', gap: space.sm },
+  searchInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.border,
-    paddingVertical: space.xl,
-    paddingHorizontal: space.lg,
-    alignItems: 'center',
-    marginBottom: space.xl,
+    paddingHorizontal: space.md,
   },
-  dropzoneFilled: { borderColor: colors.accent },
-  dropIconWrap: {
+  searchInput: {
+    flex: 1,
+    paddingVertical: space.md,
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: colors.text,
+  },
+  goBtn: {
     width: 52,
-    height: 52,
     borderRadius: radius.md,
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  goBtnDisabled: { backgroundColor: colors.surfaceAlt },
+
+  uploadLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+    paddingVertical: space.md,
+    marginTop: space.sm,
+  },
+  uploadLinkText: { color: colors.textDim, fontSize: 13 },
+
+  inlineError: { flexDirection: 'row', gap: space.xs, justifyContent: 'center', marginTop: space.sm },
+  errorText: { color: colors.danger, fontSize: 14, flexShrink: 1 },
+
+  section: { marginTop: space.xl },
+  hint: { ...type.bodyDim, fontSize: 12, textAlign: 'center', marginTop: space.sm },
+
+  empty: { alignItems: 'center', marginTop: space.xxl, paddingHorizontal: space.lg },
+  emptyIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentDim,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: space.md,
   },
-  dropIconWrapFilled: { backgroundColor: colors.accentDim },
-  dropTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
-  dropHint: { ...type.bodyDim, color: colors.textFaint, marginTop: space.xs },
-  fileName: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: colors.text,
-    textAlign: 'center',
-    paddingHorizontal: space.md,
-  },
-
-  label: { ...type.caps, marginBottom: space.sm },
-  input: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
+  emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.text },
+  emptyMsg: { ...type.bodyDim, textAlign: 'center', marginTop: space.sm },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: space.sm, marginTop: space.lg },
+  chip: {
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: colors.border,
-    padding: space.md,
-    minHeight: 84,
-    textAlignVertical: 'top',
-    fontSize: 15,
-    color: colors.text,
-    marginBottom: space.xl,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
   },
+  chipText: { ...tabular, color: colors.text, fontSize: 14, fontWeight: '700' },
 
   primaryBtn: {
     flexDirection: 'row',
@@ -421,8 +571,6 @@ const styles = StyleSheet.create({
     marginBottom: space.md,
   },
   primaryBtnText: { color: colors.accentInk, fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },
-  primaryBtnTextDisabled: { color: colors.textFaint },
-  btnDisabled: { backgroundColor: colors.surfaceAlt },
   secondaryBtn: {
     flexDirection: 'row',
     gap: space.sm,
@@ -431,12 +579,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   secondaryBtnText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
-  pressed: { opacity: 0.9, transform: [{ scale: 0.98 }] },
+  pressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
 
-  inlineError: { flexDirection: 'row', gap: space.xs, justifyContent: 'center', marginTop: space.sm },
-  errorText: { color: colors.danger, fontSize: 14 },
-
-  centered: { alignItems: 'center', paddingVertical: 48 },
   analyzingCard: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
@@ -450,6 +594,7 @@ const styles = StyleSheet.create({
   analyzingPct: { ...tabular, fontSize: 44, fontWeight: '800', color: colors.text, marginVertical: space.md },
   analyzingMsg: { ...type.bodyDim, marginTop: space.md },
 
+  centered: { alignItems: 'center', paddingVertical: 48 },
   failIconWrap: {
     width: 56,
     height: 56,

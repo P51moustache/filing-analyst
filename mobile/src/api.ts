@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import {
   AnalysisStatusResponse,
   PickedFile,
+  TickerFetchResponse,
   UploadResponse,
 } from './types';
 
@@ -65,6 +66,19 @@ export async function uploadFiling(file: PickedFile): Promise<UploadResponse> {
   const res = await fetch(`${API_BASE_URL}/api/upload`, {
     method: 'POST',
     body: form,
+  });
+  if (!res.ok) {
+    throw new Error(await errorFromResponse(res));
+  }
+  return res.json();
+}
+
+/** Fetch a company's latest 10-K from SEC EDGAR by ticker. */
+export async function fetchByTicker(ticker: string): Promise<TickerFetchResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/upload-ticker`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticker: ticker.trim().toUpperCase() }),
   });
   if (!res.ok) {
     throw new Error(await errorFromResponse(res));

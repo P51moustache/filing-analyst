@@ -4,6 +4,7 @@ import { Animated, Easing, StyleProp, StyleSheet, Text, View, ViewStyle } from '
 
 import ScoreGauge from './ScoreGauge';
 import { AnalysisResult } from '../types';
+import { verdictFor } from '../format';
 import { colors, radius, ratingColors, space, tabular, type } from '../theme';
 
 function ratingColor(rating: string): string {
@@ -119,7 +120,7 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
                 {score.rating}
               </Text>
             </View>
-            <Text style={styles.ratingCaption}>Composite of catalyst, quality &amp; risk</Text>
+            <Text style={styles.ratingCaption}>{verdictFor(score.rating)}</Text>
           </View>
         </View>
         <ScoreBar label="CATALYST" value={score.catalyst_trend_score} max={40} />
