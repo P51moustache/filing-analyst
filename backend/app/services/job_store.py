@@ -58,21 +58,43 @@ class JobStore:
                 )
                 """
             )
+            # Migration: associate a job with the filing it analyzed, so its result
+            # can be written to the shared cache on completion.
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(analyses)").fetchall()]
+            if "filing_key" not in cols:
+                conn.execute("ALTER TABLE analyses ADD COLUMN filing_key TEXT")
+            # Shared, content-addressed cache: a filing analyzed once (by anyone) is
+            # never re-sent to the model. Keyed by SEC accession (or an upload hash).
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS filing_cache (
+                    filing_key TEXT PRIMARY KEY,
+                    result     TEXT NOT NULL,
+                    cached_at  TEXT NOT NULL
+                )
+                """
+            )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
         return conn
 
-    def create(self, file_path: str, filename: str, file_size: int) -> str:
+    def create(
+        self,
+        file_path: str,
+        filename: str,
+        file_size: int,
+        filing_key: Optional[str] = None,
+    ) -> str:
         """Insert a new PENDING job and return its id."""
         analysis_id = str(uuid.uuid4())
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO analyses
-                    (id, status, progress, file_path, filename, file_size, created_at, message)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, status, progress, file_path, filename, file_size, created_at, message, filing_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     analysis_id,
@@ -83,9 +105,26 @@ class JobStore:
                     file_size,
                     datetime.now(timezone.utc).isoformat(),
                     "Analysis queued",
+                    filing_key,
                 ),
             )
         return analysis_id
+
+    def get_cached(self, filing_key: str) -> Optional[Dict[str, Any]]:
+        """Return a previously-cached analysis result for a filing, or None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT result FROM filing_cache WHERE filing_key = ?", (filing_key,)
+            ).fetchone()
+        return json.loads(row["result"]) if row else None
+
+    def put_cached(self, filing_key: str, result: Dict[str, Any]) -> None:
+        """Store an analysis result under a filing key (idempotent)."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO filing_cache (filing_key, result, cached_at) VALUES (?, ?, ?)",
+                (filing_key, json.dumps(result, default=str), datetime.now(timezone.utc).isoformat()),
+            )
 
     def update(
         self,

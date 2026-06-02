@@ -20,12 +20,30 @@ class AnalysisOrchestrator:
         self.store = JobStore(settings.db_path)
         self.store.prune_expired(settings.retention_hours)
 
-    def create_analysis(self, file_path: str, filename: str, file_size: int) -> str:
+    def create_analysis(
+        self, file_path: str, filename: str, file_size: int, filing_key: Optional[str] = None
+    ) -> str:
         """
         Create a new analysis job
         Returns analysis_id
         """
-        return self.store.create(file_path, filename, file_size)
+        return self.store.create(file_path, filename, file_size, filing_key)
+
+    def get_cached_result(self, filing_key: str) -> Optional[Dict]:
+        """Return a cached analysis result for a filing key, or None."""
+        return self.store.get_cached(filing_key)
+
+    def create_completed_from_cache(
+        self, file_path: str, filename: str, file_size: int, cached_result: Dict
+    ) -> str:
+        """Create a job already marked COMPLETED with a cached result (no model call)."""
+        analysis_id = self.store.create(file_path, filename, file_size)
+        result = dict(cached_result)
+        result["analysis_id"] = analysis_id
+        self.store.update(
+            analysis_id, AnalysisStatus.COMPLETED, 100, "Loaded from cache", result
+        )
+        return analysis_id
 
     async def run_analysis(self, analysis_id: str, custom_prompt: Optional[str] = None):
         """
@@ -92,13 +110,23 @@ class AnalysisOrchestrator:
                 excel_report_path=report_path
             )
 
+            result_dict = result.model_dump()
             self._update_status(
                 analysis_id,
                 AnalysisStatus.COMPLETED,
                 100,
                 "Analysis complete",
-                result.model_dump()
+                result_dict
             )
+
+            # Cache the result under the filing key so this filing is never
+            # re-analyzed (by this or any other user). Stored without the
+            # per-analysis report path, which is regenerated per request.
+            filing_key = job.get("filing_key")
+            if filing_key:
+                cacheable = dict(result_dict)
+                cacheable.pop("excel_report_path", None)
+                self.store.put_cached(filing_key, cacheable)
 
         except Exception as e:
             self._update_status(

@@ -15,10 +15,13 @@ from app.models.schemas import (
 )
 from app.services.analysis_orchestrator import AnalysisOrchestrator
 from app.services import edgar_client
+from app.services.comparison import compare_results
 
 
 class TickerRequest(BaseModel):
     ticker: str
+    # Optionally target a specific filing (e.g. the prior year) instead of the latest.
+    accession: Optional[str] = None
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 
@@ -77,15 +80,10 @@ async def upload_10k(file: UploadFile = File(...)) -> UploadResponse:
     )
 
 
-@router.post("/upload-ticker")
-async def upload_ticker(req: TickerRequest) -> dict:
-    """
-    Fetch a company's most recent 10-K from SEC EDGAR by ticker, then hand it to
-    the same analysis pipeline as an uploaded file. Returns an analysis_id plus
-    the resolved company metadata for the client's watchlist.
-    """
+async def _resolve_target(req: TickerRequest):
+    """Resolve the company and the target 10-K (specific accession, else latest)."""
     try:
-        filing = await edgar_client.fetch_latest_10k(req.ticker)
+        company = await edgar_client.get_company_filings(req.ticker, limit=5)
     except edgar_client.EdgarError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except httpx.HTTPError:
@@ -93,26 +91,94 @@ async def upload_ticker(req: TickerRequest) -> dict:
             status_code=502,
             detail="SEC EDGAR is unavailable right now. Please try again shortly.",
         )
+    if req.accession:
+        target = next((f for f in company.filings if f.accession == req.accession), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Requested filing not found.")
+    else:
+        target = company.filings[0]
+    return company, target
 
-    # EDGAR primary documents are HTML; persist as .html so the HTML parser runs.
-    ext = ".txt" if filing.primary_document.lower().endswith(".txt") else ".html"
+
+@router.post("/upload-ticker")
+async def upload_ticker(req: TickerRequest) -> dict:
+    """
+    Fetch a company's 10-K from SEC EDGAR by ticker (latest, or a specific
+    accession) and hand it to the analysis pipeline. If this exact filing has
+    already been analyzed by anyone, return the cached result instantly — no
+    model tokens spent.
+    """
+    company, target = await _resolve_target(req)
+    display = f"{company.ticker} 10-K ({target.filing_date})"
+    base = {
+        "filename": display,
+        "ticker": company.ticker,
+        "company_name": company.company_name,
+        "filing_date": target.filing_date,
+    }
+
+    # Cache hit: materialize a completed job from the cached result, no download.
+    cached = orchestrator.get_cached_result(target.accession)
+    if cached is not None:
+        analysis_id = orchestrator.create_completed_from_cache("", display, 0, cached)
+        return {**base, "analysis_id": analysis_id, "file_size": 0,
+                "status": AnalysisStatus.COMPLETED, "cached": True}
+
+    # Cache miss: download the primary document and queue a real analysis.
+    try:
+        content = await edgar_client.download_filing(company.cik, target)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Couldn't download the filing from SEC EDGAR.")
+
+    ext = ".txt" if target.primary_document.lower().endswith(".txt") else ".html"
     safe_name = f"{uuid.uuid4().hex}{ext}"
     file_path = os.path.join(settings.upload_dir, safe_name)
     async with aiofiles.open(file_path, "wb") as out_file:
-        await out_file.write(filing.content)
+        await out_file.write(content)
 
-    display = f"{filing.ticker} 10-K ({filing.filing_date})"
-    analysis_id = orchestrator.create_analysis(file_path, display, len(filing.content))
+    analysis_id = orchestrator.create_analysis(file_path, display, len(content), target.accession)
+    return {**base, "analysis_id": analysis_id, "file_size": len(content),
+            "status": AnalysisStatus.PENDING, "cached": False}
 
-    return {
-        "analysis_id": analysis_id,
-        "filename": display,
-        "file_size": len(filing.content),
-        "status": AnalysisStatus.PENDING,
-        "ticker": filing.ticker,
-        "company_name": filing.company_name,
-        "filing_date": filing.filing_date,
-    }
+
+@router.post("/compare-yoy")
+async def compare_yoy(req: TickerRequest) -> dict:
+    """
+    Year-over-year diff of a company's two most recent 10-Ks. The diff itself is
+    free (computed from cached results). If a year hasn't been analyzed yet, we
+    say so and return what to analyze — we never spend tokens implicitly.
+    """
+    try:
+        company = await edgar_client.get_company_filings(req.ticker, limit=2)
+    except edgar_client.EdgarError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="SEC EDGAR is unavailable right now.")
+
+    if len(company.filings) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{company.company_name} has only one 10-K on file — nothing to compare yet.",
+        )
+
+    current, prior = company.filings[0], company.filings[1]
+    cur_cached = orchestrator.get_cached_result(current.accession)
+    prior_cached = orchestrator.get_cached_result(prior.accession)
+
+    needs = []
+    for label, filing, cached in (("current", current, cur_cached), ("prior", prior, prior_cached)):
+        if cached is None:
+            needs.append({
+                "label": label,
+                "filing_date": filing.filing_date,
+                "accession": filing.accession,
+            })
+
+    base = {"ticker": company.ticker, "company_name": company.company_name}
+    if needs:
+        return {**base, "status": "needs_analysis", "needs": needs}
+
+    return {**base, "status": "ready", **compare_results(cur_cached, prior_cached)}
 
 
 @router.post("/analyze")
