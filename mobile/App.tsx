@@ -20,10 +20,21 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import AnalysisResults from './src/components/AnalysisResults';
 import ProgressBar from './src/components/ProgressBar';
 import WatchlistCard from './src/components/WatchlistCard';
 import YoYView from './src/components/YoYView';
+import Disclaimer from './src/components/Disclaimer';
+import {
+  Strategy,
+  STRATEGIES,
+  DEFAULT_STRATEGY,
+  loadStrategy,
+  saveStrategy,
+  personalScore,
+} from './src/strategy';
 import {
   API_BASE_URL,
   compareYoY,
@@ -52,12 +63,15 @@ const POLL_INTERVAL_MS = 2000;
 const MAX_CONSECUTIVE_ERRORS = 3;
 const SUGGESTED = ['AAPL', 'NVDA', 'MSFT', 'AMZN'];
 
-type Screen = 'home' | 'analyzing' | 'results';
+type Screen = 'home' | 'analyzing' | 'results' | 'settings';
+const DISCLAIMER_KEY = 'filing-analyst.disclaimer-ack.v1';
 
 function AppInner() {
   const insets = useSafeAreaInsets();
   const [screen, setScreen] = useState<Screen>('home');
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
+  const [strategy, setStrategy] = useState<Strategy>(DEFAULT_STRATEGY);
+  const [showDisclaimerBanner, setShowDisclaimerBanner] = useState(false);
   const [ticker, setTicker] = useState('');
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [status, setStatus] = useState<AnalysisStatusResponse | null>(null);
@@ -75,10 +89,24 @@ function AppInner() {
 
   useEffect(() => {
     loadWatchlist().then(setWatchlist);
+    loadStrategy().then(setStrategy);
+    AsyncStorage.getItem(DISCLAIMER_KEY).then((v) => setShowDisclaimerBanner(!v));
     return () => {
       cancelled.current = true;
     };
   }, []);
+
+  const ackDisclaimer = () => {
+    setShowDisclaimerBanner(false);
+    AsyncStorage.setItem(DISCLAIMER_KEY, '1').catch(() => {});
+  };
+
+  const chooseStrategy = (s: Strategy) => {
+    Haptics.selectionAsync();
+    setStrategy(s);
+    saveStrategy(s.id);
+    setScreen('home');
+  };
 
   // Poll status while an analysis is running, tolerating transient failures.
   useEffect(() => {
@@ -121,6 +149,9 @@ function AppInner() {
           sector: r.sector,
           score: r.trade_score.total_score,
           rating: r.trade_score.rating,
+          quality_score: r.trade_score.quality_score,
+          value_score: r.trade_score.value_score,
+          risk_score: r.trade_score.risk_score,
           filingDate: metaRef.current.filingDate,
           analyzedAt: Date.now(),
           result: r,
@@ -257,7 +288,14 @@ function AppInner() {
   };
 
   const isFailed = status?.status === AnalysisStatus.FAILED;
-  const sorted = [...watchlist].sort((a, b) => b.score - a.score);
+  const lensScore = (e: WatchlistEntry): number =>
+    e.quality_score != null
+      ? personalScore(
+          { quality_score: e.quality_score, value_score: e.value_score, risk_score: e.risk_score } as any,
+          strategy
+        ).total
+      : e.score;
+  const sorted = [...watchlist].sort((a, b) => lensScore(b) - lensScore(a));
 
   return (
     <KeyboardAvoidingView
@@ -267,22 +305,35 @@ function AppInner() {
       <StatusBar style="light" />
 
       <View style={[styles.header, { paddingTop: insets.top + space.md }]}>
-        {screen !== 'home' ? (
-          <Pressable
-            onPress={goHome}
-            style={({ pressed }) => [styles.backRow, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel="Back to watchlist"
-          >
-            <Feather name="chevron-left" size={20} color={colors.accent} />
-            <Text style={styles.backText}>Watchlist</Text>
-          </Pressable>
-        ) : (
-          <>
-            <Text style={styles.wordmark}>FILING ANALYST</Text>
-            <Text style={styles.tagline}>10-K INTELLIGENCE</Text>
-          </>
-        )}
+        <View style={styles.headerRow}>
+          {screen !== 'home' ? (
+            <Pressable
+              onPress={goHome}
+              style={({ pressed }) => [styles.backRow, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Back to watchlist"
+            >
+              <Feather name="chevron-left" size={20} color={colors.accent} />
+              <Text style={styles.backText}>Watchlist</Text>
+            </Pressable>
+          ) : (
+            <View>
+              <Text style={styles.wordmark}>FILING ANALYST</Text>
+              <Text style={styles.tagline}>10-K INTELLIGENCE</Text>
+            </View>
+          )}
+          {screen === 'home' && (
+            <Pressable
+              onPress={() => { Haptics.selectionAsync(); setScreen('settings'); }}
+              style={({ pressed }) => [styles.gearBtn, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Strategy settings"
+            >
+              <Feather name="sliders" size={16} color={colors.accent} />
+              <Text style={styles.gearText}>{strategy.name}</Text>
+            </Pressable>
+          )}
+        </View>
       </View>
 
       <ScrollView
@@ -296,6 +347,23 @@ function AppInner() {
             <Text style={styles.bannerText}>
               Couldn't detect the backend host. Set EXPO_PUBLIC_API_URL to your server address.
             </Text>
+          </View>
+        )}
+
+        {screen === 'home' && showDisclaimerBanner && (
+          <View style={styles.ackBanner}>
+            <Text style={styles.ackText}>
+              Filing Analyst is a research tool — not financial advice. Scores are model- and
+              data-driven and can be wrong. Always do your own research.
+            </Text>
+            <Pressable
+              onPress={ackDisclaimer}
+              style={({ pressed }) => [styles.ackBtn, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Acknowledge disclaimer"
+            >
+              <Text style={styles.ackBtnText}>Got it</Text>
+            </Pressable>
           </View>
         )}
 
@@ -366,11 +434,12 @@ function AppInner() {
                   <WatchlistCard
                     key={entry.ticker}
                     entry={entry}
+                    strategy={strategy}
                     onPress={() => openEntry(entry)}
                     onLongPress={() => removeFromWatchlist(entry)}
                   />
                 ))}
-                <Text style={styles.hint}>Tap to revisit · long-press to remove</Text>
+                <Text style={styles.hint}>Tap to revisit · long-press to remove · scored with your {strategy.name} lens</Text>
               </View>
             ) : (
               <View style={styles.empty}>
@@ -441,7 +510,7 @@ function AppInner() {
         {/* RESULTS */}
         {screen === 'results' && activeResult && (
           <View>
-            <AnalysisResults result={activeResult} />
+            <AnalysisResults result={activeResult} strategy={strategy} />
 
             {/* Year-over-year "what changed" */}
             {!yoy && !yoyLoading && (
@@ -505,8 +574,44 @@ function AppInner() {
               <Feather name="arrow-left" size={16} color={colors.accent} />
               <Text style={styles.secondaryBtnText}>Back to watchlist</Text>
             </Pressable>
+            <Disclaimer />
           </View>
         )}
+
+        {/* SETTINGS — strategy lens */}
+        {screen === 'settings' && (
+          <View>
+            <Text style={styles.label}>Strategy lens</Text>
+            <Text style={styles.settingsIntro}>
+              The analysis stays the same — your lens decides how Quality, Value, and Risk
+              roll up into the score and rating. Switch anytime; your watchlist re-scores instantly.
+            </Text>
+            {STRATEGIES.map((s) => {
+              const active = s.id === strategy.id;
+              return (
+                <Pressable
+                  key={s.id}
+                  onPress={() => chooseStrategy(s)}
+                  style={({ pressed }) => [styles.stratRow, active && styles.stratRowActive, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${s.name} strategy`}
+                >
+                  <View style={styles.stratBody}>
+                    <Text style={[styles.stratName, active && { color: colors.accent }]}>{s.name}</Text>
+                    <Text style={styles.stratBlurb}>{s.blurb}</Text>
+                    <Text style={styles.stratWeights}>
+                      Quality {Math.round(s.weights.quality * 100)}% · Value {Math.round(s.weights.value * 100)}% · Risk {Math.round(s.weights.risk * 100)}%
+                    </Text>
+                  </View>
+                  {active && <Feather name="check" size={18} color={colors.accent} />}
+                </Pressable>
+              );
+            })}
+            <Disclaimer />
+          </View>
+        )}
+
+        {screen === 'home' && <Disclaimer />}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -528,11 +633,54 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   wordmark: type.wordmark,
   tagline: { ...type.caps, color: colors.accent, marginTop: 3 },
   backRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   backText: { color: colors.accent, fontSize: 16, fontWeight: '600' },
+  gearBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  gearText: { ...type.caps, fontSize: 11, color: colors.accent },
   scroll: { padding: space.lg },
+
+  ackBanner: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: space.md,
+    marginBottom: space.lg,
+  },
+  ackText: { ...type.bodyDim, fontSize: 12, lineHeight: 18 },
+  ackBtn: { alignSelf: 'flex-start', marginTop: space.sm, paddingVertical: space.xs, paddingHorizontal: space.md, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt },
+  ackBtnText: { color: colors.accent, fontSize: 13, fontWeight: '700' },
+
+  settingsIntro: { ...type.bodyDim, marginBottom: space.lg },
+  stratRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: space.lg,
+    marginBottom: space.sm,
+  },
+  stratRowActive: { borderColor: colors.accent },
+  stratBody: { flex: 1 },
+  stratName: { fontSize: 16, fontWeight: '700', color: colors.text },
+  stratBlurb: { ...type.bodyDim, fontSize: 13, marginTop: 2 },
+  stratWeights: { ...type.caps, fontSize: 10, color: colors.textFaint, marginTop: space.sm },
 
   banner: {
     flexDirection: 'row',

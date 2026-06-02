@@ -12,6 +12,11 @@ export interface WatchlistEntry {
   sector?: string;
   score: number;
   rating: string;
+  // Raw score dimensions, so the displayed score/rating can be recomputed under
+  // the user's chosen strategy lens without re-analyzing.
+  quality_score?: number;
+  value_score?: number | null;
+  risk_score?: number;
   filingDate?: string;
   analyzedAt: number;
   result: AnalysisResult;

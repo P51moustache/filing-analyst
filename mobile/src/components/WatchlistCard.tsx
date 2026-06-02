@@ -4,6 +4,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, radius, ratingColors, space, tabular, type } from '../theme';
 import { relativeTime } from '../format';
+import { Strategy, personalScore } from '../strategy';
+import { TradeScore } from '../types';
 import { WatchlistEntry } from '../watchlist';
 
 function ratingColor(rating: string): string {
@@ -12,24 +14,42 @@ function ratingColor(rating: string): string {
 
 export default function WatchlistCard({
   entry,
+  strategy,
   onPress,
   onLongPress,
 }: {
   entry: WatchlistEntry;
+  strategy: Strategy;
   onPress: () => void;
   onLongPress: () => void;
 }) {
-  const tint = ratingColor(entry.rating);
+  // Recompute under the active lens when dimensions are stored; fall back to the
+  // saved score/rating for older entries.
+  const { score, rating } =
+    entry.quality_score != null
+      ? (() => {
+          const p = personalScore(
+            {
+              quality_score: entry.quality_score!,
+              value_score: entry.value_score,
+              risk_score: entry.risk_score!,
+            } as TradeScore,
+            strategy
+          );
+          return { score: p.total, rating: p.rating };
+        })()
+      : { score: entry.score, rating: entry.rating };
+  const tint = ratingColor(rating);
   return (
     <Pressable
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityRole="button"
-      accessibilityLabel={`${entry.companyName}, score ${entry.score.toFixed(0)}, ${entry.rating}. Long-press to remove.`}
+      accessibilityLabel={`${entry.companyName}, score ${score.toFixed(0)}, ${rating}. Long-press to remove.`}
     >
       <View style={[styles.scoreBlock, { borderColor: tint }]}>
-        <Text style={[styles.score, { color: tint }]}>{entry.score.toFixed(0)}</Text>
+        <Text style={[styles.score, { color: tint }]}>{score.toFixed(0)}</Text>
       </View>
       <View style={styles.body}>
         <Text style={styles.company} numberOfLines={1}>
@@ -37,7 +57,7 @@ export default function WatchlistCard({
         </Text>
         <Text style={styles.meta} numberOfLines={1}>
           <Text style={styles.ticker}>{entry.ticker}</Text>
-          <Text style={{ color: tint }}>{`  ·  ${entry.rating}`}</Text>
+          <Text style={{ color: tint }}>{`  ·  ${rating}`}</Text>
           <Text style={styles.dim}>{`  ·  ${relativeTime(entry.analyzedAt)}`}</Text>
         </Text>
       </View>

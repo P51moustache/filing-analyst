@@ -4,6 +4,7 @@ import { Animated, Easing, StyleProp, StyleSheet, Text, View, ViewStyle } from '
 
 import ScoreGauge from './ScoreGauge';
 import { AnalysisResult } from '../types';
+import { Strategy, personalScore } from '../strategy';
 import { verdictFor } from '../format';
 import { colors, radius, ratingColors, space, tabular, type } from '../theme';
 
@@ -99,9 +100,18 @@ function FadeInView({
   );
 }
 
-export default function AnalysisResults({ result }: { result: AnalysisResult }) {
+export default function AnalysisResults({
+  result,
+  strategy,
+}: {
+  result: AnalysisResult;
+  strategy: Strategy;
+}) {
   const { financial_metrics: m, risk_indicators: risks, trade_score: score } = result;
   const catalysts = result.catalyst_info?.catalysts ?? [];
+  // Total + rating reflect the user's chosen strategy lens; the dimensions below stay objective.
+  const personal = personalScore(score, strategy);
+  const ratingShown = personal.rating;
 
   return (
     <View>
@@ -119,15 +129,16 @@ export default function AnalysisResults({ result }: { result: AnalysisResult }) 
       <FadeInView style={styles.card} delay={70}>
         <CardHeader icon="target" title="Trade Score" />
         <View style={styles.scoreHeader}>
-          <ScoreGauge value={score.total_score} color={ratingColor(score.rating)} />
+          <ScoreGauge value={personal.total} color={ratingColor(ratingShown)} />
           <View style={styles.scoreHeaderRight}>
-            <View style={[styles.ratingBadge, { borderColor: ratingColor(score.rating) }]}>
-              <View style={[styles.ratingDot, { backgroundColor: ratingColor(score.rating) }]} />
-              <Text style={[styles.ratingText, { color: ratingColor(score.rating) }]}>
-                {score.rating}
+            <View style={[styles.ratingBadge, { borderColor: ratingColor(ratingShown) }]}>
+              <View style={[styles.ratingDot, { backgroundColor: ratingColor(ratingShown) }]} />
+              <Text style={[styles.ratingText, { color: ratingColor(ratingShown) }]}>
+                {ratingShown}
               </Text>
             </View>
-            <Text style={styles.ratingCaption}>{verdictFor(score.rating)}</Text>
+            <Text style={styles.ratingCaption}>{verdictFor(ratingShown)}</Text>
+            <Text style={styles.lensNote}>{strategy.name} lens</Text>
           </View>
         </View>
         <ScoreBar label="QUALITY" value={score.quality_score} max={50} />
@@ -243,6 +254,7 @@ const styles = StyleSheet.create({
   },
   scoreHeaderRight: { flex: 1, alignItems: 'flex-start' },
   ratingCaption: { ...type.bodyDim, fontSize: 12, marginTop: space.sm },
+  lensNote: { ...type.caps, fontSize: 9, color: colors.textFaint, marginTop: space.sm },
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',
