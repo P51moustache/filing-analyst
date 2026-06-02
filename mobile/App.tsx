@@ -24,8 +24,10 @@ import {
 import AnalysisResults from './src/components/AnalysisResults';
 import ProgressBar from './src/components/ProgressBar';
 import WatchlistCard from './src/components/WatchlistCard';
+import YoYView from './src/components/YoYView';
 import {
   API_BASE_URL,
+  compareYoY,
   fetchByTicker,
   getStatus,
   reportUrl,
@@ -37,6 +39,7 @@ import {
   AnalysisStatus,
   AnalysisStatusResponse,
   PickedFile,
+  YoYComparison,
 } from './src/types';
 import {
   WatchlistEntry,
@@ -64,6 +67,9 @@ function AppInner() {
   const [error, setError] = useState<string | null>(null);
   const [activeResult, setActiveResult] = useState<AnalysisResult | null>(null);
   const [isCached, setIsCached] = useState(false);
+  const [yoy, setYoy] = useState<YoYComparison | null>(null);
+  const [yoyLoading, setYoyLoading] = useState(false);
+  const [yoyError, setYoyError] = useState<string | null>(null);
 
   const cancelled = useRef(false);
   const metaRef = useRef<{ ticker?: string; filingDate?: string }>({});
@@ -138,10 +144,12 @@ function AppInner() {
     setStatus(null);
     setActiveResult(null);
     setIsCached(false);
+    setYoy(null);
+    setYoyError(null);
     setScreen('analyzing');
   };
 
-  const analyzeTicker = async (raw: string) => {
+  const analyzeTicker = async (raw: string, accession?: string) => {
     const t = raw.trim().toUpperCase();
     if (!t || busy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -151,9 +159,13 @@ function AppInner() {
     setScreen('analyzing');
     metaRef.current = { ticker: t };
     try {
-      const fetched = await fetchByTicker(t);
+      const fetched = await fetchByTicker(t, accession);
       metaRef.current = { ticker: fetched.ticker, filingDate: fetched.filing_date };
-      await startAnalysis(fetched.analysis_id);
+      // Cache hit -> job is already completed; the poll will pick it up. Only kick
+      // off the model run on a cache miss.
+      if (!fetched.cached) {
+        await startAnalysis(fetched.analysis_id);
+      }
       beginAnalysis(fetched.analysis_id);
       setTicker('');
     } catch (err) {
@@ -161,6 +173,21 @@ function AppInner() {
       setScreen('home');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const loadYoY = async () => {
+    if (!activeResult) return;
+    Haptics.selectionAsync();
+    setYoyLoading(true);
+    setYoyError(null);
+    setYoy(null);
+    try {
+      setYoy(await compareYoY(activeResult.ticker));
+    } catch (err) {
+      setYoyError(err instanceof Error ? err.message : 'Comparison failed');
+    } finally {
+      setYoyLoading(false);
     }
   };
 
@@ -203,6 +230,8 @@ function AppInner() {
     setActiveResult(entry.result);
     setIsCached(true);
     setError(null);
+    setYoy(null);
+    setYoyError(null);
     setScreen('results');
   };
 
@@ -225,6 +254,8 @@ function AppInner() {
     setActiveResult(null);
     setError(null);
     setIsCached(false);
+    setYoy(null);
+    setYoyError(null);
   };
 
   const openReport = () => {
@@ -420,6 +451,49 @@ function AppInner() {
         {screen === 'results' && activeResult && (
           <View>
             <AnalysisResults result={activeResult} />
+
+            {/* Year-over-year "what changed" */}
+            {!yoy && !yoyLoading && (
+              <Pressable
+                style={({ pressed }) => [styles.yoyTrigger, pressed && styles.pressed]}
+                onPress={loadYoY}
+                accessibilityRole="button"
+                accessibilityLabel="Compare to last year"
+              >
+                <Feather name="git-commit" size={16} color={colors.accent} />
+                <Text style={styles.yoyTriggerText}>What changed vs. last year</Text>
+              </Pressable>
+            )}
+            {yoyLoading && <ActivityIndicator color={colors.accent} style={{ marginVertical: space.lg }} />}
+            {!!yoyError && (
+              <View style={styles.inlineError}>
+                <Feather name="alert-triangle" size={14} color={colors.danger} />
+                <Text style={styles.errorText}>{yoyError}</Text>
+              </View>
+            )}
+            {yoy?.status === 'ready' && <YoYView data={yoy} />}
+            {yoy?.status === 'needs_analysis' && (
+              <View style={styles.yoyNeeds}>
+                <Text style={styles.yoyNeedsTitle}>Compare year-over-year</Text>
+                <Text style={styles.yoyNeedsMsg}>
+                  Last year's 10-K hasn't been analyzed yet. Analyze it once to unlock the
+                  comparison — it's cached after, so this stays free.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    const n = yoy.needs?.find((x) => x.label === 'prior') ?? yoy.needs?.[0];
+                    if (n) analyzeTicker(yoy.ticker, n.accession);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Analyze last year"
+                >
+                  <Feather name="zap" size={16} color={colors.accentInk} />
+                  <Text style={styles.primaryBtnText}>Analyze last year</Text>
+                </Pressable>
+              </View>
+            )}
+
             {isCached ? (
               <Pressable
                 style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
@@ -580,6 +654,30 @@ const styles = StyleSheet.create({
   },
   secondaryBtnText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
   pressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
+
+  yoyTrigger: {
+    flexDirection: 'row',
+    gap: space.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: space.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+    marginBottom: space.md,
+  },
+  yoyTriggerText: { color: colors.accent, fontSize: 15, fontWeight: '700' },
+  yoyNeeds: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: space.lg,
+    marginBottom: space.md,
+  },
+  yoyNeedsTitle: { ...type.cardTitle, marginBottom: space.sm },
+  yoyNeedsMsg: { ...type.bodyDim, marginBottom: space.lg },
 
   analyzingCard: {
     backgroundColor: colors.surface,

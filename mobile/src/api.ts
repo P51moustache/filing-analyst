@@ -5,6 +5,7 @@ import {
   PickedFile,
   TickerFetchResponse,
   UploadResponse,
+  YoYComparison,
 } from './types';
 
 const DEFAULT_BACKEND_PORT = 8000;
@@ -73,9 +74,25 @@ export async function uploadFiling(file: PickedFile): Promise<UploadResponse> {
   return res.json();
 }
 
-/** Fetch a company's latest 10-K from SEC EDGAR by ticker. */
-export async function fetchByTicker(ticker: string): Promise<TickerFetchResponse> {
+/** Fetch a company's 10-K from SEC EDGAR by ticker (latest, or a specific filing). */
+export async function fetchByTicker(
+  ticker: string,
+  accession?: string
+): Promise<TickerFetchResponse> {
   const res = await fetch(`${API_BASE_URL}/api/upload-ticker`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticker: ticker.trim().toUpperCase(), accession }),
+  });
+  if (!res.ok) {
+    throw new Error(await errorFromResponse(res));
+  }
+  return res.json();
+}
+
+/** Year-over-year "what changed" for a ticker's two most recent 10-Ks. */
+export async function compareYoY(ticker: string): Promise<YoYComparison> {
+  const res = await fetch(`${API_BASE_URL}/api/compare-yoy`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ticker: ticker.trim().toUpperCase() }),

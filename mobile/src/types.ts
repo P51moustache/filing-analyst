@@ -19,6 +19,31 @@ export interface TickerFetchResponse extends UploadResponse {
   ticker: string;
   company_name: string;
   filing_date: string;
+  cached?: boolean;
+}
+
+export interface YoYMetricChange {
+  key: string;
+  label: string;
+  current: number | null;
+  prior: number | null;
+  delta: number | null;
+}
+
+export interface YoYComparison {
+  ticker: string;
+  company_name: string;
+  status: 'ready' | 'needs_analysis';
+  // status === 'ready'
+  current?: { filing_year?: number; score: number; rating: string };
+  prior?: { filing_year?: number; score: number; rating: string };
+  score_delta?: number;
+  rating_changed?: boolean;
+  metric_changes?: YoYMetricChange[];
+  risk_flags_added?: string[];
+  risk_flags_removed?: string[];
+  // status === 'needs_analysis'
+  needs?: { label: string; filing_date: string; accession: string }[];
 }
 
 export interface FinancialMetrics {
