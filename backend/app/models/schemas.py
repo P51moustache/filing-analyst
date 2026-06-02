@@ -85,6 +85,7 @@ class FinancialMetrics(BaseModel):
     # figures; the ratios above are derived from them deterministically in code
     # when the model leaves them null. Extract from the actual financial statements.
     cogs: Optional[float] = None
+    gross_profit: Optional[float] = None
     accounts_receivable: Optional[float] = None
     inventory: Optional[float] = None
     accounts_payable: Optional[float] = None

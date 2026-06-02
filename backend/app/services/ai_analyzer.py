@@ -115,8 +115,13 @@ class AIAnalyzer:
         sections: Dict[str, str],
         metadata: Dict[str, Optional[str]],
         custom_prompt: Optional[str] = None,
+        xbrl_financials: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Extract a structured analysis of a 10-K filing.
+
+        When `xbrl_financials` is supplied (exact SEC-reported line items), those
+        override the model's number extraction and the ratios are recomputed from
+        them; the model's contribution is then the qualitative analysis.
 
         Returns a plain dict in the shape the scoring + reporting pipeline expects.
         Raises RuntimeError on an API failure or an unparseable / refused response.
@@ -159,7 +164,7 @@ class AIAnalyzer:
             logger.error("Grok returned no parseable analysis (finish_reason=%s)", finish)
             raise RuntimeError("AI analysis returned no parseable result")
 
-        return self._to_analysis_dict(extracted, metadata)
+        return self._to_analysis_dict(extracted, metadata, xbrl_financials)
 
     # ------------------------------------------------------------------ helpers
 
@@ -246,8 +251,18 @@ class AIAnalyzer:
             cached,
         )
 
+    # Ratios recomputed from raw line items; cleared so XBRL raw drives them.
+    _DERIVED_KEYS = [
+        "gross_margin", "operating_margin", "sbc_pct_revenue", "cogs",
+        "fcf", "fcf_margin", "fcf_to_ni", "dso", "dio", "dpo", "ccc",
+        "net_debt", "debt_to_ebitda", "interest_coverage", "dilution_pct", "accruals_ratio",
+    ]
+
     def _to_analysis_dict(
-        self, extracted: ExtractedAnalysis, metadata: Dict[str, Optional[str]]
+        self,
+        extracted: ExtractedAnalysis,
+        metadata: Dict[str, Optional[str]],
+        xbrl_financials: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Map the closed extraction schema back to the dict shape the pipeline expects."""
         segments = {
@@ -268,12 +283,28 @@ class AIAnalyzer:
             except (TypeError, ValueError):
                 fiscal_year = None
 
+        # Financial metrics: prefer exact XBRL line items when available, recomputing
+        # all ratios from them; otherwise fall back to the model's extraction.
+        ai_fm = extracted.financial_metrics.model_dump()
+        if xbrl_financials:
+            merged = dict(ai_fm)
+            for k, v in xbrl_financials.items():
+                if not k.startswith("_") and v is not None:
+                    merged[k] = v  # XBRL raw line items are authoritative
+            for k in self._DERIVED_KEYS:
+                merged[k] = None  # force recompute from XBRL raw
+            financial_metrics = self._derive_metrics(merged)
+            if xbrl_financials.get("_fiscal_year"):
+                fiscal_year = xbrl_financials["_fiscal_year"]
+        else:
+            financial_metrics = self._derive_metrics(ai_fm)
+
         return {
             "ticker": extracted.ticker or metadata.get("ticker") or "Unknown",
             "company_name": extracted.company_name or metadata.get("company_name") or "Unknown",
             "fiscal_year": fiscal_year,
             "sector": extracted.sector.value,
-            "financial_metrics": self._derive_metrics(extracted.financial_metrics.model_dump()),
+            "financial_metrics": financial_metrics,
             "sector_metrics": extracted.sector_metrics.model_dump(),
             "risk_indicators": extracted.risk_indicators.model_dump(),
             "catalysts": list(extracted.catalysts),
@@ -295,12 +326,26 @@ class AIAnalyzer:
             v = fm.get(k)
             return float(v) if isinstance(v, (int, float)) else None
 
-        rev, gm = g("revenue"), g("gross_margin")
+        rev = g("revenue")
         ni, ebit = g("net_income"), g("operating_income")
-        cogs = g("cogs")
-        if cogs is None and rev is not None and gm is not None:
-            cogs = round(rev * (1 - gm), 1)
+        cogs, gp = g("cogs"), g("gross_profit")
+        if cogs is None and gp is not None and rev is not None:
+            cogs = round(rev - gp, 1)
             fm["cogs"] = cogs
+
+        # Margins
+        if fm.get("gross_margin") is None and rev:
+            if gp is not None:
+                fm["gross_margin"] = round(gp / rev, 4)
+            elif cogs is not None:
+                fm["gross_margin"] = round((rev - cogs) / rev, 4)
+        if cogs is None and rev is not None and fm.get("gross_margin") is not None:
+            cogs = round(rev * (1 - fm["gross_margin"]), 1)
+            fm["cogs"] = cogs
+        if fm.get("operating_margin") is None and ebit is not None and rev:
+            fm["operating_margin"] = round(ebit / rev, 4)
+        if fm.get("sbc_pct_revenue") is None and g("sbc_amount") is not None and rev:
+            fm["sbc_pct_revenue"] = round(g("sbc_amount") / rev, 4)
 
         # Working capital
         ar, inv, ap = g("accounts_receivable"), g("inventory"), g("accounts_payable")

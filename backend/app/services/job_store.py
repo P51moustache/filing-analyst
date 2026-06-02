@@ -63,6 +63,11 @@ class JobStore:
             cols = [r[1] for r in conn.execute("PRAGMA table_info(analyses)").fetchall()]
             if "filing_key" not in cols:
                 conn.execute("ALTER TABLE analyses ADD COLUMN filing_key TEXT")
+            # CIK + fiscal period end let the analyzer pull exact financials from XBRL.
+            if "cik" not in cols:
+                conn.execute("ALTER TABLE analyses ADD COLUMN cik INTEGER")
+            if "period_end" not in cols:
+                conn.execute("ALTER TABLE analyses ADD COLUMN period_end TEXT")
             # Shared, content-addressed cache: a filing analyzed once (by anyone) is
             # never re-sent to the model. Keyed by SEC accession (or an upload hash).
             conn.execute(
@@ -86,6 +91,8 @@ class JobStore:
         filename: str,
         file_size: int,
         filing_key: Optional[str] = None,
+        cik: Optional[int] = None,
+        period_end: Optional[str] = None,
     ) -> str:
         """Insert a new PENDING job and return its id."""
         analysis_id = str(uuid.uuid4())
@@ -93,8 +100,8 @@ class JobStore:
             conn.execute(
                 """
                 INSERT INTO analyses
-                    (id, status, progress, file_path, filename, file_size, created_at, message, filing_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, status, progress, file_path, filename, file_size, created_at, message, filing_key, cik, period_end)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     analysis_id,
@@ -106,6 +113,8 @@ class JobStore:
                     datetime.now(timezone.utc).isoformat(),
                     "Analysis queued",
                     filing_key,
+                    cik,
+                    period_end,
                 ),
             )
         return analysis_id

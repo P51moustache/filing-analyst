@@ -136,7 +136,10 @@ async def upload_ticker(req: TickerRequest) -> dict:
     async with aiofiles.open(file_path, "wb") as out_file:
         await out_file.write(content)
 
-    analysis_id = orchestrator.create_analysis(file_path, display, len(content), target.accession)
+    analysis_id = orchestrator.create_analysis(
+        file_path, display, len(content), target.accession,
+        cik=company.cik, period_end=target.report_date or None,
+    )
     return {**base, "analysis_id": analysis_id, "file_size": len(content),
             "status": AnalysisStatus.PENDING, "cached": False}
 

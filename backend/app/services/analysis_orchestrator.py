@@ -6,6 +6,7 @@ from app.services.document_parser import DocumentParser
 from app.services.ai_analyzer import AIAnalyzer
 from app.services.report_generator import ReportGenerator
 from app.services.job_store import JobStore
+from app.services.xbrl_client import XBRLClient
 from app.models.schemas import AnalysisStatus, AnalysisResult
 
 
@@ -16,18 +17,25 @@ class AnalysisOrchestrator:
         self.parser = DocumentParser()
         self.analyzer = AIAnalyzer()
         self.report_gen = ReportGenerator(reports_dir)
+        self.xbrl = XBRLClient()
         # Durable, bounded job store (survives restarts; old jobs + files are pruned).
         self.store = JobStore(settings.db_path)
         self.store.prune_expired(settings.retention_hours)
 
     def create_analysis(
-        self, file_path: str, filename: str, file_size: int, filing_key: Optional[str] = None
+        self,
+        file_path: str,
+        filename: str,
+        file_size: int,
+        filing_key: Optional[str] = None,
+        cik: Optional[int] = None,
+        period_end: Optional[str] = None,
     ) -> str:
         """
         Create a new analysis job
         Returns analysis_id
         """
-        return self.store.create(file_path, filename, file_size, filing_key)
+        return self.store.create(file_path, filename, file_size, filing_key, cik, period_end)
 
     def get_cached_result(self, filing_key: str) -> Optional[Dict]:
         """Return a cached analysis result for a filing key, or None."""
@@ -62,14 +70,23 @@ class AnalysisOrchestrator:
             sections = await asyncio.to_thread(self.parser.parse, file_path)
             metadata = await asyncio.to_thread(self.parser.extract_metadata, sections)
 
-            self._update_status(analysis_id, AnalysisStatus.PROCESSING, 30, "Running AI analysis...")
+            # Pull exact financials from SEC XBRL when we know the company (ticker
+            # filings). These override the model's number extraction; the model is
+            # left to the qualitative analysis. Uploaded files have no CIK -> AI only.
+            xbrl_financials = None
+            if job.get("cik"):
+                self._update_status(analysis_id, AnalysisStatus.PROCESSING, 25, "Fetching financials from SEC XBRL...")
+                xbrl_financials = await self.xbrl.fetch_financials(job["cik"], job.get("period_end") or None)
 
-            # AI Analysis
+            self._update_status(analysis_id, AnalysisStatus.PROCESSING, 35, "Running AI analysis...")
+
+            # AI Analysis (qualitative + any numbers XBRL didn't supply)
             analysis_result = await asyncio.to_thread(
                 self.analyzer.analyze_10k,
                 sections,
                 metadata,
-                custom_prompt
+                custom_prompt,
+                xbrl_financials,
             )
 
             self._update_status(analysis_id, AnalysisStatus.PROCESSING, 70, "Calculating trade score...")

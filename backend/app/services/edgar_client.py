@@ -34,6 +34,7 @@ class Filing:
     accession: str       # e.g. "0000320193-25-000123"
     primary_document: str
     filing_date: str     # "YYYY-MM-DD"
+    report_date: str = "" # fiscal period end ("YYYY-MM-DD"), for XBRL period matching
 
     @property
     def accession_nodashes(self) -> str:
@@ -92,9 +93,15 @@ async def get_company_filings(ticker: str, limit: int = 1) -> CompanyFilings:
         accessions = recent.get("accessionNumber", [])
         documents = recent.get("primaryDocument", [])
         dates = recent.get("filingDate", [])
+        report_dates = recent.get("reportDate", [])
 
         filings = [
-            Filing(accession=accessions[i], primary_document=documents[i], filing_date=dates[i])
+            Filing(
+                accession=accessions[i],
+                primary_document=documents[i],
+                filing_date=dates[i],
+                report_date=report_dates[i] if i < len(report_dates) else "",
+            )
             for i, f in enumerate(forms)
             if f == "10-K"
         ][:limit]
