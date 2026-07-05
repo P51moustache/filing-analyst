@@ -6,10 +6,12 @@ as image bytes. The previous frame is passed as a style reference so the
 look stays consistent across the animation.
 """
 
+import base64
 import io
 import time
 import zlib
 
+import httpx
 from PIL import Image, ImageOps
 
 from .config import settings
@@ -40,56 +42,97 @@ CONSISTENCY_NOTE = (
 )
 
 
-class GeminiProvider:
-    """Styles frames with Google's Gemini image-editing model."""
+def _png_data_url(png: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+class OpenRouterProvider:
+    """Styles frames via OpenRouter's chat completions API.
+
+    Works with any OpenRouter model that supports image output
+    (``modalities: ["image", "text"]``), e.g. google/gemini-2.5-flash-image.
+    """
+
+    API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
     def __init__(self) -> None:
-        if not settings.GEMINI_API_KEY:
+        if not settings.OPENROUTER_API_KEY:
             raise ProviderError(
-                "GEMINI_API_KEY is not set. Add it to backend/.env "
+                "OPENROUTER_API_KEY is not set. Add it to backend/.env "
                 "(or set STYLE_PROVIDER=mock for a keyless local demo)."
             )
-        from google import genai  # imported lazily so tests don't need the SDK
-
-        self._genai = genai
-        self._client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(180.0, connect=15.0),
+            headers={
+                "Authorization": f"Bearer {settings.OPENROUTER_API_KEY}",
+                # Optional attribution headers recommended by OpenRouter.
+                "HTTP-Referer": "https://github.com/p51moustache/filing-analyst",
+                "X-Title": "GIF Restyler",
+            },
+        )
 
     def stylize(self, frame_png: bytes, prompt: str, prev_png: bytes | None) -> bytes:
-        from google.genai import types
-
         text = FRAME_PROMPT.format(prompt=prompt)
-        parts: list = []
+        content: list[dict] = []
         if prev_png is not None:
             text += CONSISTENCY_NOTE
-            parts.append(types.Part.from_bytes(data=prev_png, mime_type="image/png"))
-        parts.append(types.Part.from_bytes(data=frame_png, mime_type="image/png"))
-        parts.append(text)
+            content.append(
+                {"type": "image_url", "image_url": {"url": _png_data_url(prev_png)}}
+            )
+        content.append(
+            {"type": "image_url", "image_url": {"url": _png_data_url(frame_png)}}
+        )
+        content.append({"type": "text", "text": text})
+
+        body = {
+            "model": settings.OPENROUTER_MODEL,
+            "messages": [{"role": "user", "content": content}],
+            "modalities": ["image", "text"],
+        }
 
         last_error: Exception | None = None
         for attempt in range(settings.PROVIDER_RETRIES + 1):
             try:
-                response = self._client.models.generate_content(
-                    model=settings.GEMINI_MODEL, contents=parts
-                )
-                image = self._extract_image(response)
-                if image is not None:
-                    return image
-                last_error = ProviderError("model response contained no image")
-            except Exception as exc:  # network, quota, safety blocks
+                response = self._client.post(self.API_URL, json=body)
+                if response.status_code == 200:
+                    image = self._extract_image(response.json())
+                    if image is not None:
+                        return image
+                    last_error = ProviderError("model response contained no image")
+                elif response.status_code in (401, 403):
+                    # Auth problems won't fix themselves — fail immediately.
+                    raise ProviderError(
+                        f"OpenRouter rejected the API key ({response.status_code}): "
+                        f"{response.text[:300]}"
+                    )
+                else:
+                    last_error = ProviderError(
+                        f"OpenRouter returned {response.status_code}: {response.text[:300]}"
+                    )
+            except ProviderError:
+                raise
+            except Exception as exc:  # network errors, malformed responses
                 last_error = exc
             if attempt < settings.PROVIDER_RETRIES:
                 time.sleep(2**attempt)
         raise ProviderError(f"frame styling failed after retries: {last_error}")
 
     @staticmethod
-    def _extract_image(response) -> bytes | None:
-        for candidate in response.candidates or []:
-            if candidate.content is None:
-                continue
-            for part in candidate.content.parts or []:
-                inline = getattr(part, "inline_data", None)
-                if inline is not None and inline.data:
-                    return inline.data
+    def _extract_image(payload: dict) -> bytes | None:
+        """Pull the first generated image out of a chat completion response.
+
+        OpenRouter returns generated images as data URLs under
+        ``choices[*].message.images[*].image_url.url``.
+        """
+        for choice in payload.get("choices") or []:
+            message = choice.get("message") or {}
+            for image in message.get("images") or []:
+                url = ((image.get("image_url") or {}).get("url")) or ""
+                if url.startswith("data:"):
+                    try:
+                        return base64.b64decode(url.split(",", 1)[1])
+                    except (IndexError, ValueError):
+                        continue
         return None
 
 
@@ -117,6 +160,6 @@ def get_provider():
     name = settings.STYLE_PROVIDER.lower()
     if name == "mock":
         return MockProvider()
-    if name == "gemini":
-        return GeminiProvider()
+    if name == "openrouter":
+        return OpenRouterProvider()
     raise ProviderError(f"unknown STYLE_PROVIDER: {settings.STYLE_PROVIDER!r}")

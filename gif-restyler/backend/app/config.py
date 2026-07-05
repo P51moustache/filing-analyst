@@ -17,10 +17,11 @@ def _int_env(name: str, default: int) -> int:
 
 
 class Settings:
-    # "gemini" for real restyling, "mock" for a keyless local filter (dev/tests)
-    STYLE_PROVIDER: str = os.environ.get("STYLE_PROVIDER", "gemini")
-    GEMINI_API_KEY: str = os.environ.get("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-image")
+    # "openrouter" for real restyling, "mock" for a keyless local filter (dev/tests)
+    STYLE_PROVIDER: str = os.environ.get("STYLE_PROVIDER", "openrouter")
+    OPENROUTER_API_KEY: str = os.environ.get("OPENROUTER_API_KEY", "")
+    # Any OpenRouter model with image output support works here.
+    OPENROUTER_MODEL: str = os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash-image")
 
     # Upload / processing limits
     MAX_FILE_SIZE: int = _int_env("MAX_FILE_SIZE", 15 * 1024 * 1024)  # 15 MB

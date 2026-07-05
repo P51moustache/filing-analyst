@@ -8,7 +8,7 @@ Upload GIF + style prompt
         v
 (resample long GIFs to a frame budget, preserving total duration)
         v
-For each frame:  Gemini image editing
+For each frame:  image-editing model via OpenRouter
         |  prompt = user's style + "preserve exact composition"
         |  + previous stylized frame as a style reference
         |    (this chain keeps the animation temporally consistent)
@@ -20,13 +20,13 @@ Side-by-side compare + download
 
 ## Run it
 
-You need a Google AI Studio API key ([get one here](https://aistudio.google.com/apikey)) — the styling is done by `gemini-2.5-flash-image`.
+You need an OpenRouter API key ([get one here](https://openrouter.ai/keys)). Styling defaults to `google/gemini-2.5-flash-image` through OpenRouter, and any OpenRouter model with image output works via `OPENROUTER_MODEL`.
 
 ```bash
 cd gif-restyler/backend
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-echo "GEMINI_API_KEY=your-key-here" > .env
+echo "OPENROUTER_API_KEY=your-key-here" > .env
 uvicorn main:app --reload
 ```
 
@@ -52,9 +52,9 @@ Backend environment variables (`backend/.env`):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | _(required for real styling)_ | Google AI Studio key |
-| `STYLE_PROVIDER` | `gemini` | `gemini` or `mock` (keyless local demo) |
-| `GEMINI_MODEL` | `gemini-2.5-flash-image` | Image-editing model |
+| `OPENROUTER_API_KEY` | _(required for real styling)_ | OpenRouter key |
+| `STYLE_PROVIDER` | `openrouter` | `openrouter` or `mock` (keyless local demo) |
+| `OPENROUTER_MODEL` | `google/gemini-2.5-flash-image` | Any OpenRouter model that supports image output |
 | `MAX_FILE_SIZE` | `15728640` | Upload limit in bytes (15 MB) |
 | `MAX_FRAMES` | `60` | Longer GIFs are evenly resampled to this many frames; total animation duration is preserved |
 | `MAX_DIMENSION` | `1024` | Frames larger than this are scaled down first |
