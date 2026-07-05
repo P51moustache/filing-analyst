@@ -112,10 +112,6 @@ Tests cover the scoring math, the extraction-to-pipeline mapping with the Claude
 - `GET /api/status/{id}` — poll status / fetch the result
 - `GET /api/report/{id}` — download the Excel report
 
-## Also in this repo
-
-[`gif-restyler/`](gif-restyler) — a separate mini-app: upload a GIF, describe a style ("make it realistic", "claymation"), and an AI image model repaints it frame by frame while preserving the exact motion and timing. See its [README](gif-restyler/README.md).
-
 ## Notes
 
 This is a personal project for analyzing public filings. It is not investment advice, and the trade score is a heuristic, not a recommendation. Running an analysis calls the Claude API and costs money proportional to the model and filing size.
