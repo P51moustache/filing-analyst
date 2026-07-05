@@ -31,6 +31,10 @@ backend/*.db
 backend/*.db-wal
 backend/*.db-shm
 
+# GIF Restyler
+gif-restyler/backend/.env
+gif-restyler/backend/data/
+
 # Virtual environments
 .venv/
 backend/venv/
